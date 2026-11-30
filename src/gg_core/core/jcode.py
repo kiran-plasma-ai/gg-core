@@ -143,6 +143,36 @@ def read_jcode_messages(session_path: Path) -> list[dict]:
     return merged
 
 
+#: Cache of (working_dir, is_swarm_child) per (path, mtime_ns, size).
+#: Discovery runs on every ``detect_state``/``get_latest_response`` poll and
+#: session checkpoints can carry large message arrays; re-parsing them all
+#: each time is wasteful when only the header is needed.
+_HEADER_CACHE: dict[tuple[str, int, int], tuple[str | None, bool]] = {}
+_HEADER_CACHE_MAX = 512
+
+
+def _session_header(path: Path) -> tuple[str | None, bool]:
+    """Return (working_dir, is_swarm_child) for a checkpoint, cached by stat."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None, False
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    cached = _HEADER_CACHE.get(key)
+    if cached is not None:
+        return cached
+    checkpoint = read_jcode_checkpoint(path)
+    if checkpoint is None:
+        result: tuple[str | None, bool] = (None, False)
+    else:
+        recorded = checkpoint.get("working_dir")
+        result = (str(recorded) if recorded else None, bool(checkpoint.get("parent_id")))
+    if len(_HEADER_CACHE) >= _HEADER_CACHE_MAX:
+        _HEADER_CACHE.clear()
+    _HEADER_CACHE[key] = result
+    return result
+
+
 def find_jcode_session_path(
     project: str, *, working_dir: str | None = None
 ) -> Path | None:
@@ -167,14 +197,11 @@ def find_jcode_session_path(
     best: Path | None = None
     best_mtime = -1.0
     for path in root.glob("session_*.json"):
-        checkpoint = read_jcode_checkpoint(path)
-        if checkpoint is None or checkpoint.get("parent_id"):
-            continue
-        recorded = checkpoint.get("working_dir")
-        if not recorded:
+        recorded, is_child = _session_header(path)
+        if recorded is None or is_child:
             continue
         try:
-            recorded_path = Path(str(recorded))
+            recorded_path = Path(recorded)
         except (TypeError, ValueError):
             continue
         if recorded_path not in targets and recorded_path.resolve() not in targets:
@@ -255,6 +282,15 @@ def _crashed(status: object) -> bool:
     return isinstance(status, dict) and "Crashed" in status
 
 
+def _closed(status: object) -> bool:
+    """Return True when the client exited (``status: "Closed"``).
+
+    A closed client is not working even if it exited mid-turn and the last
+    conversational message is a user message.
+    """
+    return isinstance(status, str) and status.strip().lower() == "closed"
+
+
 def detect_jcode_state(session_path: Path) -> AgentState:
     """Return the turn state encoded in a jcode session transcript.
 
@@ -263,7 +299,8 @@ def detect_jcode_state(session_path: Path) -> AgentState:
     A crashed session is not working.
     """
     checkpoint = read_jcode_checkpoint(session_path) or {}
-    if _crashed(checkpoint.get("status")):
+    status = checkpoint.get("status")
+    if _crashed(status) or _closed(status):
         return AgentState.IDLE
     messages = conversational_messages(read_jcode_messages(session_path))
     for message in reversed(messages):
@@ -282,8 +319,11 @@ def detect_jcode_full_state(session_path: Path) -> SessionState:
     approvals are not readable, so this never reports ``awaiting_input``.
     """
     checkpoint = read_jcode_checkpoint(session_path) or {}
-    if _crashed(checkpoint.get("status")):
+    status = checkpoint.get("status")
+    if _crashed(status):
         return SessionState.FAILED
+    if _closed(status):
+        return SessionState.IDLE
     messages = conversational_messages(read_jcode_messages(session_path))
     for message in reversed(messages):
         role = message.get("role")

@@ -875,6 +875,10 @@ def detect_state(project: str) -> AgentState:
             logger.debug(f"Detected wire state for {project}: {state.value}")
             return state
 
+    # jcode is deliberately absent here: its session journal is batch-flushed
+    # (up to ~1 min after a turn), so a trailing user message would misreport
+    # WORKING long after the agent went idle. The pane's braille spinner is
+    # real-time; the jcode transcript is used for text and for gg ps evidence.
     if agent == "omp" and is_omp_session(project):
         session_path = find_omp_session_path(project)
         if session_path is not None:

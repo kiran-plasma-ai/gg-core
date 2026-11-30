@@ -194,9 +194,15 @@ def get_latest_response(
         session_path = find_jcode_session_path(project)
         if session_path is not None:
             try:
-                return extract_jcode_text(session_path)
+                text = extract_jcode_text(session_path)
             except OSError as e:
                 logger.warning(f"jcode session read failed for {project}: {e}")
+            else:
+                if text:
+                    return text
+            # The journal is batch-flushed (observed up to ~1 min after a
+            # turn); until the assistant message lands, fall through to the
+            # pane so the caller still sees the finished answer.
 
     # Fallback: tmux capture + cleaning
     from .tmux import get_tmux

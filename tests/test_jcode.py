@@ -250,6 +250,43 @@ class TestExtraction:
         assert jcode.extract_jcode_text(path) == ["second answer"]
 
 
+class TestHeaderCache:
+    def test_discovery_invalidates_on_checkpoint_rewrite(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        """A rewritten checkpoint must be re-read, not served from the cache."""
+        first = tmp_path / "first"
+        second = tmp_path / "second"
+        first.mkdir()
+        second.mkdir()
+        path = _write(jcode_home, first)
+        assert jcode.find_jcode_session_path("x", working_dir=str(first)) == path
+        assert jcode.find_jcode_session_path("x", working_dir=str(second)) is None
+
+        # Same path, new content: stat changes so the header is re-read.
+        path.write_text(
+            json.dumps(_checkpoint(second, session_id=path.stem)), encoding="utf-8"
+        )
+        assert jcode.find_jcode_session_path("x", working_dir=str(second)) == path
+        assert jcode.find_jcode_session_path("x", working_dir=str(first)) is None
+
+    def test_journal_append_keeps_header_cached(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        """Journal growth must not invalidate or duplicate discovery state."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(jcode_home, project)
+        assert jcode.find_jcode_session_path("proj", working_dir=str(project)) == path
+        journal = jcode_home / "sessions" / f"{path.stem}.journal.jsonl"
+        journal.write_text(
+            json.dumps({"meta": {}, "append_messages": [_message("m9", "assistant", "x")]})
+            + "\n",
+            encoding="utf-8",
+        )
+        assert jcode.find_jcode_session_path("proj", working_dir=str(project)) == path
+
+
 class TestState:
     def _path(self, jcode_home: Path, project: Path, **kwargs) -> Path:
         return _write(jcode_home, project, **kwargs)
@@ -300,6 +337,20 @@ class TestState:
         path = self._path(jcode_home, project)
         assert jcode.detect_jcode_full_state(path) == SessionState.WORKING
 
+    def test_closed_client_is_not_working(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        """A client that exited mid-turn leaves a trailing user message."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = self._path(
+            jcode_home,
+            project,
+            checkpoint=_checkpoint(project, status="Closed"),
+        )
+        assert jcode.detect_jcode_state(path) == AgentState.IDLE
+        assert jcode.detect_jcode_full_state(path) == SessionState.IDLE
+
     def test_empty_session_unknown(self, jcode_home: Path, tmp_path: Path) -> None:
         project = tmp_path / "proj"
         project.mkdir()
@@ -337,6 +388,49 @@ class TestSessionIntegration:
         parts = cmd.split()
         assert parts[parts.index("-m") + 1] == "claude-opus-4-6"
         assert "--no-update" in parts
+
+
+class TestExtractionFallback:
+    def test_falls_back_to_pane_before_journal_flush(
+        self, jcode_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A finished turn that has not reached the journal yet is read from the pane."""
+        from gg_core.core import extraction
+
+        project = tmp_path / "proj"
+        project.mkdir()
+        session = _write(jcode_home, project)  # user message only, no assistant yet
+        monkeypatch.setattr(
+            "gg_core.core.jcode.find_jcode_session_path", lambda *a, **kw: session
+        )
+        monkeypatch.setattr(
+            "gg_core.core.tmux.get_tmux",
+            lambda: type("Tmux", (), {"capture_pane": lambda self, *a, **kw: ["E2E_OK"]})(),
+        )
+        result = extraction.get_latest_response("proj", "jcode")
+        assert result == ["E2E_OK"]
+
+    def test_transcript_wins_when_flushed(
+        self, jcode_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gg_core.core import extraction
+
+        project = tmp_path / "proj"
+        project.mkdir()
+        session = _write(
+            jcode_home,
+            project,
+            journal=[
+                {
+                    "meta": {},
+                    "append_messages": [_message("m3", "assistant", "FROM_WIRE")],
+                }
+            ],
+        )
+        monkeypatch.setattr(
+            "gg_core.core.jcode.find_jcode_session_path", lambda *a, **kw: session
+        )
+        assert extraction.get_latest_response("proj", "jcode") == ["FROM_WIRE"]
 
 
 class TestCleaning:
