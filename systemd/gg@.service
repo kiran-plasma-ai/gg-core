@@ -13,7 +13,11 @@ Environment="PATH=%h/.bun/bin:%h/.kimi-code/bin:%h/.local/bin:/usr/local/bin:/us
 # The tmux ls guard starts gg-tmux when no server exists (e.g. after the
 # legacy pre-gg-tmux server finally exited), so new-session never forks a
 # server into this unit's cgroup.
-ExecStart=/bin/bash -c 'TMUX_SESSION=%i; AGENT_CMD="${AGENT_CMD:-$(command -v omp || echo %h/.local/bin/omp) -c}"; mkdir -p "%h/%i"; cd "%h/%i" && { /usr/bin/tmux ls >/dev/null 2>&1 || /usr/bin/systemctl --user start gg-tmux.service; }; /usr/bin/tmux kill-session -t "$TMUX_SESSION" 2>/dev/null; /usr/bin/tmux new-session -d -s "$TMUX_SESSION" -c "%h/%i" "$AGENT_CMD"'
+# AGENT_CMD_WRAPPER lets a drop-in run the agent inside a sandbox (bwrap,
+# firejail, ...) without pinning AGENT_CMD: gg-core still owns the agent
+# command, so model flags and --resume survive. The wrapper must accept the
+# agent argv (for example /bin/bash -c 'bwrap ... "$@"' --).
+ExecStart=/bin/bash -c 'TMUX_SESSION=%i; AGENT_CMD="${AGENT_CMD:-$(command -v jcode || echo %h/.local/bin/jcode) --no-update}"; AGENT_RUN="${AGENT_CMD_WRAPPER:+$AGENT_CMD_WRAPPER }$AGENT_CMD"; mkdir -p "%h/%i"; cd "%h/%i" && { /usr/bin/tmux ls >/dev/null 2>&1 || /usr/bin/systemctl --user start gg-tmux.service; }; /usr/bin/tmux kill-session -t "$TMUX_SESSION" 2>/dev/null; /usr/bin/tmux new-session -d -s "$TMUX_SESSION" -c "%h/%i" "$AGENT_RUN"'
 ExecStop=/usr/bin/tmux kill-session -t %i
 # Only kill the main (bash) process on stop/reset; tmux is intentionally
 # detached and remains alive. ExecStop handles tmux session cleanup.

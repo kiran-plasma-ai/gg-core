@@ -491,6 +491,53 @@ class TestMessageCache:
         )
         assert len(jcode.read_jcode_messages(path)) == 3
 
+    def test_read_messages_returns_a_copy(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(jcode_home, project)
+        first = jcode.read_jcode_messages(path)
+        first.clear()
+        assert jcode.read_jcode_messages(path)
+
+
+class TestLatestModel:
+    def test_reads_newest_journal_meta(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(
+            jcode_home,
+            project,
+            journal=[
+                {"meta": {"model": "deepseek-flash"}, "append_messages": []},
+                {"meta": {"model": "gpt-5.2"}, "append_messages": []},
+            ],
+        )
+        assert jcode.latest_jcode_model(path) == "gpt-5.2"
+
+    def test_missing_journal_returns_none(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(jcode_home, project)
+        assert jcode.latest_jcode_model(path) is None
+
+    def test_meta_without_model_returns_none(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(
+            jcode_home,
+            project,
+            journal=[{"meta": {"title": "x"}, "append_messages": []}],
+        )
+        assert jcode.latest_jcode_model(path) is None
+
 
 class TestStatusDispatch:
     def test_project_transcript_prefers_jcode(
@@ -559,6 +606,44 @@ class TestStatusDispatch:
             status, "find_jcode_session_path", lambda project: path
         )
         assert status.detect_full_state("proj") == SessionState.IDLE
+
+    def test_full_state_prefers_the_live_pane(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The journal lags; a finished turn must not stay WORKING."""
+        from gg_core.core import status
+
+        session = tmp_path / "session.json"
+        session.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(status, "resolve_agent", lambda project: "jcode")
+        monkeypatch.setattr(
+            status, "find_jcode_session_path", lambda project: session
+        )
+        monkeypatch.setattr(
+            status, "detect_jcode_full_state", lambda path: SessionState.WORKING
+        )
+        monkeypatch.setattr(status, "capture_pane", lambda project, lines=50: ["x"])
+        monkeypatch.setattr(
+            status, "detect_state_from_lines", lambda lines: AgentState.IDLE
+        )
+        assert status.detect_full_state("proj") == SessionState.IDLE
+
+    def test_full_state_keeps_transcript_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gg_core.core import status
+
+        session = tmp_path / "session.json"
+        session.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(status, "resolve_agent", lambda project: "jcode")
+        monkeypatch.setattr(
+            status, "find_jcode_session_path", lambda project: session
+        )
+        monkeypatch.setattr(
+            status, "detect_jcode_full_state", lambda path: SessionState.FAILED
+        )
+        monkeypatch.setattr(status, "capture_pane", lambda project, lines=50: [])
+        assert status.detect_full_state("proj") == SessionState.FAILED
 
 
 class TestSessionIntegration:

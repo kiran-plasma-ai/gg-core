@@ -293,7 +293,24 @@ def detect_full_state(project: str) -> SessionState:
             if kind == "wire":
                 return detect_wire_full_state(path)
             if kind == "jcode":
-                return detect_jcode_full_state(path)
+                state = detect_jcode_full_state(path)
+                if state == SessionState.FAILED:
+                    return state
+                # jcode's journal is batch-flushed (the final message can land
+                # a minute later), so the transcript over-reports WORKING once
+                # a turn finished (and under-reports right after a send). The
+                # pane is real-time; only the failed status is transcript-only.
+                try:
+                    pane_state = detect_state_from_lines(
+                        capture_pane(project, lines=50)
+                    )
+                except Exception:
+                    return state
+                if pane_state == AgentState.WORKING:
+                    return SessionState.WORKING
+                if pane_state == AgentState.IDLE:
+                    return SessionState.IDLE
+                return state
             return detect_omp_full_state(path)
         except OSError:
             logger.debug("transcript unreadable for %s, using pane", project)

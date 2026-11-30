@@ -142,7 +142,7 @@ SYNC_EXCLUDES := --exclude='.venv' --exclude='__pycache__' --exclude='*.pyc' \
 	--exclude='.ruff_cache' --exclude='dist' --exclude='.git' --exclude='tasks' \
 	--exclude='*.log'
 
-deploy: lint typecheck test
+deploy: stamp lint typecheck test
 	@echo ""
 	@echo "=== Deploying gg-core to gateway ==="
 	@echo ""

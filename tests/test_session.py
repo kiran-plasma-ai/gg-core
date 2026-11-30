@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -664,3 +665,14 @@ class TestAgentPreference:
 
         assert session_module.recorded_agent("prefproj") is None
         assert session_module.agent_preference("prefproj") == "dsh"
+
+
+class TestServiceWrapper:
+    """The unit must let sandbox drop-ins wrap, not replace, AGENT_CMD."""
+
+    def test_exec_start_composes_agent_cmd_wrapper(self):
+        unit = Path(__file__).parent.parent / "systemd" / "gg@.service"
+        text = unit.read_text(encoding="utf-8")
+        assert "AGENT_CMD_WRAPPER" in text
+        assert 'AGENT_RUN="${AGENT_CMD_WRAPPER:+$AGENT_CMD_WRAPPER }$AGENT_CMD"' in text
+        assert '"$AGENT_RUN"' in text

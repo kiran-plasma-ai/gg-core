@@ -157,14 +157,15 @@ def read_jcode_messages(session_path: Path) -> list[dict]:
     Messages are deduplicated by id, preserving order: the checkpoint first,
     then journal-appended messages. Entries without an id are kept as-is.
     Results are cached against both files' stat (mtime_ns + size), so an
-    appended journal or rewritten checkpoint invalidates the cache.
+    appended journal or rewritten checkpoint invalidates the cache. A shallow
+    copy is returned so a caller cannot mutate the cached conversation.
     """
     ckpt_key = _stat_pair(session_path)
     journal_key = _stat_pair(_journal_path(session_path))
     key = (str(session_path), *ckpt_key, *journal_key)
     cached = _MESSAGES_CACHE.get(key)
     if cached is not None:
-        return cached
+        return list(cached)
 
     checkpoint = read_jcode_checkpoint(session_path) or {}
     base = checkpoint.get("messages") or []
@@ -181,7 +182,7 @@ def read_jcode_messages(session_path: Path) -> list[dict]:
     if len(_MESSAGES_CACHE) >= _MESSAGES_CACHE_MAX:
         _MESSAGES_CACHE.clear()
     _MESSAGES_CACHE[key] = merged
-    return merged
+    return list(merged)
 
 
 #: Cache of (working_dir, is_swarm_child) per (path, mtime_ns, size).
@@ -378,6 +379,17 @@ def _terminal(status: object) -> str | None:
     return _TERMINAL_STATUSES.get(variant) if variant else None
 
 
+def _turn_state(messages: list[dict]) -> AgentState:
+    """Turn state implied by the newest conversational message."""
+    for message in reversed(messages):
+        role = message.get("role")
+        if role == "assistant":
+            return AgentState.WORKING if _wants_tool(message) else AgentState.IDLE
+        if role == "user":
+            return AgentState.WORKING
+    return AgentState.UNKNOWN
+
+
 def detect_jcode_state(session_path: Path) -> AgentState:
     """Return the turn state encoded in a jcode session transcript.
 
@@ -389,13 +401,7 @@ def detect_jcode_state(session_path: Path) -> AgentState:
     if _terminal(checkpoint.get("status")) is not None:
         return AgentState.IDLE
     messages = conversational_messages(read_jcode_messages(session_path))
-    for message in reversed(messages):
-        role = message.get("role")
-        if role == "assistant":
-            return AgentState.WORKING if _wants_tool(message) else AgentState.IDLE
-        if role == "user":
-            return AgentState.WORKING
-    return AgentState.UNKNOWN
+    return _turn_state(messages)
 
 
 def detect_jcode_full_state(session_path: Path) -> SessionState:
@@ -411,10 +417,37 @@ def detect_jcode_full_state(session_path: Path) -> SessionState:
     if terminal == "idle":
         return SessionState.IDLE
     messages = conversational_messages(read_jcode_messages(session_path))
-    for message in reversed(messages):
-        role = message.get("role")
-        if role == "assistant":
-            return SessionState.WORKING if _wants_tool(message) else SessionState.IDLE
-        if role == "user":
-            return SessionState.WORKING
+    state = _turn_state(messages)
+    if state == AgentState.WORKING:
+        return SessionState.WORKING
+    if state == AgentState.IDLE:
+        return SessionState.IDLE
     return SessionState.UNKNOWN
+
+
+def latest_jcode_model(session_path: Path) -> str | None:
+    """Model the session last ran with, as recorded in the journal meta.
+
+    jcode appends ``{"meta": {... "model": ..., "provider_key": ...},
+    "append_messages": [...]}`` per persistence flush; the newest line is the
+    active turn's model. Returns None when no journal/meta/model is available.
+    """
+    journal = _journal_path(session_path)
+    last_line = ""
+    try:
+        with open(journal, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    last_line = line
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not last_line:
+        return None
+    try:
+        entry = json.loads(last_line)
+    except json.JSONDecodeError:
+        return None
+    meta = entry.get("meta") if isinstance(entry, dict) else None
+    model = meta.get("model") if isinstance(meta, dict) else None
+    return str(model) if model else None

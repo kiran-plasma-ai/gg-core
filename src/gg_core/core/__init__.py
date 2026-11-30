@@ -37,6 +37,7 @@ from .jcode import (
     extract_jcode_text,
     find_jcode_session_path,
     is_jcode_session,
+    latest_jcode_model,
     latest_jcode_session_id,
     read_jcode_messages,
 )
@@ -173,6 +174,7 @@ __all__ = [
     "detect_jcode_full_state",
     "is_jcode_session",
     "latest_jcode_session_id",
+    "latest_jcode_model",
     # omp session transcript
     "find_omp_session_path",
     "read_omp_entries",
