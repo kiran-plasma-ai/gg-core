@@ -133,7 +133,21 @@ def _dispatch(args: argparse.Namespace) -> int:
 def _warn_dsh_unsupported_flags(
     agent: str, model: str | None, yolo: bool, auto: bool
 ) -> None:
-    """Tell the user which gg flags dsh-tui does not accept."""
+    """Tell the user which gg flags the selected agent does not accept."""
+    if agent == "jcode":
+        if model:
+            print(
+                "note: jcode takes -m for the model; provider profiles are "
+                "configured in jcode (see --provider-profile)",
+                file=sys.stderr,
+            )
+        if yolo or auto:
+            print(
+                "note: jcode has no --yolo/--auto flag; jcode manages "
+                "approvals itself",
+                file=sys.stderr,
+            )
+        return
     if agent != "dsh":
         return
     if model:
@@ -803,7 +817,7 @@ def cmd_logs(
     project: str,
     lines: int = LOGS_DEFAULT_LINES,
     raw: bool = False,
-    agent: str = "generic",
+    agent: str | None = None,
     ts: bool = False,
     since: str | None = None,
     follow: bool = False,
@@ -815,12 +829,16 @@ def cmd_logs(
         project: Project name
         lines: Number of lines to capture (ignored with ``--since``)
         raw: If True, show raw output without cleaning
-        agent: Agent type for cleaning (kimi, coder, etc.)
+        agent: Agent type for cleaning; None resolves the session's
+            recorded agent (falling back to DEFAULT_AGENT)
         ts: Prefix lines with the capture timestamp
         since: Only capture output newer than this (e.g. ``5m``, ``2h``)
         follow: Stream new output until Ctrl-C
         as_json: Emit one JSON object per capture batch instead of text
     """
+    if agent is None:
+        agent = resolve_agent(project)
+
     start: int | str = _parse_since(since) if since is not None else -lines
 
     pane = get_pane(project)

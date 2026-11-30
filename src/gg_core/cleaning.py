@@ -445,6 +445,78 @@ class OmpHandler(KimiHandler):
         return super().filter_line(line, line_type)
 
 
+class JcodeHandler(AgentHandler):
+    """Handler for jcode output.
+
+    jcode renders a full-screen TUI: a header block (``server: … · v1.1.8``,
+    ``/model to switch · …``, ``skills: N loaded``), a numbered prompt
+    (``1› …`` / idle ``2>``), braille activity lines
+    (``⠦ waiting for response… 41s · ↑0 ↓0 · https``), a turn footer
+    (``54s · 43.5 tps · ↑14k ↓47``) and a bottom status bar
+    (``<dir> 3.1k/98k ▰▱▱▱ 3% used <provider> <model>``), drawn inside a
+    bordered column (trailing ``│``).
+
+    jcode has no separate response boundary glyph; precise answers should be
+    read from the session transcript via ``core/jcode.py``. The cleaner here
+    only removes TUI chrome for ``gg logs``.
+    """
+
+    SPINNER_CHARS = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    PROMPT_MARKERS: tuple[str, ...] = ()  # numbered prompt handled via regex
+    STATUS_PATTERNS: tuple[re.Pattern[str], ...] = (
+        # Header: "server: Forge 🔥 · v1.1.8" / "client: Clover 🍀 · v1.1.8"
+        re.compile(r"^\s*(?:server|client):\s.*·\s*v?\d+\.\d+"),
+        re.compile(r"^\s*/model to switch\b.*"),
+        re.compile(r"^\s*Account router\b.*"),
+        re.compile(r"^\s*No auto-routing accounts\b.*"),
+        re.compile(r"^\s*skills:\s*\d+\s+loaded\s*$"),
+        re.compile(r"^\s*✓\s*Switched to model:.*"),
+        # First-run onboarding banner
+        re.compile(r"^\s*Welcome to jcode onboarding\s*$"),
+        re.compile(r"^\s*Use your keyboard to navigate\.\s*$"),
+        re.compile(r"^\s*(?:Log in to get started|Connecting to server)\.*"),
+        # Bottom status bar: "<dir> 3.1k/98k ▰▱▱▱ 3% used <provider> <model>"
+        re.compile(r"^\s*\S+\s+\d+(?:\.\d+)?k?/\d+(?:\.\d+)?k\s+[▰▱]+.*% used\b.*"),
+        # Turn footer: "54s · 43.5 tps · ↑14k ↓47" / "1m 11s · 43.8 tps · …"
+        re.compile(
+            r"^\s*(?:\d+h\s*)?(?:\d+m\s*)?\d+(?:\.\d+)?s\s*·\s*[\d.]+\s*tps"
+            r"\s*·\s*↑.*$"
+        ),
+        # Border-only rows
+        re.compile(r"^\s*[│╵┃]\s*$"),
+    )
+    ACTIVITY_PATTERNS: tuple[re.Pattern[str], ...] = (
+        # Working line after spinner strip:
+        # "sending context… 2s · ↑0 ↓0 · https" / "waiting for response… 41s · …"
+        re.compile(
+            r"^(?:sending context|waiting for response|thinking|streaming|connecting)"
+            r"\b.*·\s*↑\d+"
+        ),
+        re.compile(r"^\d+s\s*·\s*↑\d+\s*↓\d+"),
+    )
+
+    _GUTTER_RE = re.compile(r"\s*[│┃]\s*$")
+    _USER_LINE_RE = re.compile(r"^\s*(\d+)[›>]\s+(.*)$")
+    # The idle prompt row carries a trailing status icon (private-use glyphs):
+    # "2>                                    󰖟"
+    _IDLE_PROMPT_RE = re.compile(
+        r"^\s*\d+[›>]\s*(?:[\ue000-\uf8ff\U000f0000-\U000ffffd]\s*)*$"
+    )
+
+    def filter_line(self, line: str, line_type: LineType) -> tuple[str, LineType]:
+        """Strip the right-hand column border and normalize prompt lines."""
+        line = self._GUTTER_RE.sub("", line)
+
+        if self._IDLE_PROMPT_RE.match(line):
+            return "", LineType.STATUS_BAR
+
+        match = self._USER_LINE_RE.match(line)
+        if match:
+            return f"User: {match.group(2).strip()}", LineType.INPUT_MARKER
+
+        return super().filter_line(line, line_type)
+
+
 class GenericHandler(AgentHandler):
     """Handler for unknown agents."""
 
@@ -460,6 +532,7 @@ _HANDLERS: dict[str, type[AgentHandler]] = {
     "minimax": CoderHandler,  # Same as coder
     "gemini": GeminiHandler,
     "opencode": OpenCodeHandler,
+    "jcode": JcodeHandler,
     "custom": GenericHandler,
 }
 

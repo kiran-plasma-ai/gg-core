@@ -31,6 +31,15 @@ from .extraction import (
     is_working_from_lines,
 )
 from .hosts import HostConfig, collect_all_ps, load_hosts
+from .jcode import (
+    detect_jcode_full_state,
+    detect_jcode_state,
+    extract_jcode_text,
+    find_jcode_session_path,
+    is_jcode_session,
+    latest_jcode_session_id,
+    read_jcode_messages,
+)
 from .logs import get_log_path, get_log_size
 from .omp import (
     detect_omp_full_state,
@@ -156,6 +165,14 @@ __all__ = [
     "detect_wire_full_state",
     "find_wire_pending_question",
     "is_kimi_code_session",
+    # jcode session transcript
+    "find_jcode_session_path",
+    "read_jcode_messages",
+    "extract_jcode_text",
+    "detect_jcode_state",
+    "detect_jcode_full_state",
+    "is_jcode_session",
+    "latest_jcode_session_id",
     # omp session transcript
     "find_omp_session_path",
     "read_omp_entries",

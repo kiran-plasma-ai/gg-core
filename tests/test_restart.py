@@ -197,7 +197,7 @@ class TestRestartCommand:
     ) -> None:
         """No session may be started before every target was prepared/stopped."""
         monkeypatch.setattr(run_mod, "list_sessions", lambda: ["a", "b"])
-        events = self._patch_restart_pipeline(monkeypatch)
+        self._patch_restart_pipeline(monkeypatch)
 
         order: list[str] = []
 

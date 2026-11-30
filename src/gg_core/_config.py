@@ -140,12 +140,42 @@ def default_dsh_command() -> str:
     return str(binary) if binary else "dsh-tui"
 
 
+def find_jcode_binary() -> Path | None:
+    """Return the installed jcode launcher, if any.
+
+    The installer places ``jcode`` in ``~/.local/bin`` (a symlink to the
+    versioned ``jcode-linux-x86_64.bin``); ``PATH`` covers other prefixes.
+
+    Returns:
+        Path to the launcher, or None when it is only available on PATH.
+    """
+    candidate = Path.home() / ".local" / "bin" / "jcode"
+    if candidate.exists():
+        return candidate
+    found = shutil.which("jcode")
+    return Path(found) if found else None
+
+
+def default_jcode_command() -> str:
+    """Return the default jcode command for this host.
+
+    jcode has no per-directory continue flag (``--resume`` takes an explicit
+    session id), so gg appends ``--resume <id>`` in
+    :mod:`gg_core.core.session`. ``--no-update`` keeps unattended sessions
+    from self-updating mid-run; roll upgrades out with ``gg restart``.
+    """
+    binary = find_jcode_binary()
+    base = str(binary) if binary else "jcode"
+    return f"{base} --no-update"
+
+
 # Default agent commands (can be overridden via env vars)
 # Use GG_<AGENT>_CMD env var to override (e.g., GG_CUSTOM_CMD for "custom" agent)
 # Use {project} placeholder for project name, {model} placeholder for model selection
 DEFAULT_AGENTS: dict[str, str] = {
     "omp": default_omp_command(),
     "dsh": default_dsh_command(),
+    "jcode": default_jcode_command(),
     "kimi": "~/.kimi-code/bin/kimi -c",
     "coder": "~/.cargo/bin/coder -m kimi -S {project} --yolo",
     "grok": "~/.cargo/bin/coder -m grok -S {project} --yolo",
@@ -162,7 +192,9 @@ DEFAULT_AGENTS: dict[str, str] = {
 DEFAULT_AGENT: str = (os.environ.get("GG_DEFAULT_AGENT") or "omp").strip().lower()
 
 # Agents that support model selection (kimi/coder via -m, omp via --model)
-MODEL_CAPABLE_AGENTS: frozenset[str] = frozenset({"kimi", "coder", "opencode", "omp"})
+MODEL_CAPABLE_AGENTS: frozenset[str] = frozenset(
+    {"kimi", "coder", "opencode", "omp", "jcode"}
+)
 
 
 def get_agent_command(

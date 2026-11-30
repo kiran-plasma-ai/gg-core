@@ -165,6 +165,7 @@ def get_latest_response(
     Returns:
         List of response text strings
     """
+    from .jcode import extract_jcode_text, find_jcode_session_path
     from .omp import extract_omp_text, find_omp_session_path
     from .session import resolve_agent
     from .validation import normalize_agent, validate_project
@@ -188,6 +189,14 @@ def get_latest_response(
                 return extract_omp_text(session_path)
             except OSError as e:
                 logger.warning(f"omp session read failed for {project}: {e}")
+
+    if normalized == "jcode":
+        session_path = find_jcode_session_path(project)
+        if session_path is not None:
+            try:
+                return extract_jcode_text(session_path)
+            except OSError as e:
+                logger.warning(f"jcode session read failed for {project}: {e}")
 
     # Fallback: tmux capture + cleaning
     from .tmux import get_tmux

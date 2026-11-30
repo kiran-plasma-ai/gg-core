@@ -213,9 +213,15 @@ def _project_transcript(project: str) -> tuple[str, Path] | None:
     if agent == "kimi":
         candidates.append(("wire", find_kimi_wire_path(project)))
         candidates.append(("omp-session", find_omp_session_path(project)))
+        candidates.append(("jcode", find_jcode_session_path(project)))
+    elif agent == "jcode":
+        candidates.append(("jcode", find_jcode_session_path(project)))
+        candidates.append(("omp-session", find_omp_session_path(project)))
+        candidates.append(("wire", find_kimi_wire_path(project)))
     else:
         candidates.append(("omp-session", find_omp_session_path(project)))
         candidates.append(("wire", find_kimi_wire_path(project)))
+        candidates.append(("jcode", find_jcode_session_path(project)))
     for kind, path in candidates:
         if path is not None and path.exists():
             return kind, path
@@ -244,6 +250,8 @@ def detect_full_state(project: str) -> SessionState:
         try:
             if kind == "wire":
                 return detect_wire_full_state(path)
+            if kind == "jcode":
+                return detect_jcode_full_state(path)
             return detect_omp_full_state(path)
         except OSError:
             logger.debug("transcript unreadable for %s, using pane", project)
@@ -273,6 +281,10 @@ def get_pending_question(project: str) -> PendingQuestion | None:
     try:
         if kind == "wire":
             return find_wire_pending_question(path)
+        if kind == "jcode":
+            # jcode's TUI approvals are not machine-readable, so there is no
+            # pending-question detection for it (same policy as dsh).
+            return None
         return find_omp_pending_question(path)
     except OSError:
         return None

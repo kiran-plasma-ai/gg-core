@@ -55,6 +55,7 @@ from .dsh import (
     live_tui as dsh_live_tui,
 )
 from .extraction import detect_state_from_lines
+from .jcode import latest_jcode_session_id as jcode_latest_session_id
 from .tmux import get_tmux
 from .validation import infer_agent, validate_agent, validate_project
 
@@ -209,9 +210,10 @@ def _build_agent_command(
 ) -> str:
     """Build the command a session will run.
 
-    For dsh, resolves the project's newest persisted TUI session and appends
-    an explicit ``--resume <id>`` (dsh-tui's own ``-c`` is global). dsh has no
-    ``--yolo``/``--auto`` flags, so those are ignored with a warning.
+    For dsh and jcode, resolves the project's newest persisted session and
+    appends an explicit ``--resume <id>`` (neither has a per-directory
+    continue flag). Neither has ``--yolo``/``--auto`` flags, so those are
+    ignored with a warning.
     """
     agent_cmd = get_agent_command(agent, project, model=model, auto=auto)
     if not agent_cmd:
@@ -231,6 +233,17 @@ def _build_agent_command(
             logger.warning(
                 "dsh has no --yolo/--auto flag; ignoring it "
                 "(use /permission inside dsh-tui)"
+            )
+    elif agent == "jcode":
+        session_id = jcode_latest_session_id(project)
+        if session_id is not None:
+            parts = shlex.split(agent_cmd)
+            if not any(part.startswith("--resume") for part in parts):
+                agent_cmd += f" --resume {shlex.quote(session_id)}"
+        if yolo or auto:
+            logger.warning(
+                "jcode has no --yolo/--auto flag; ignoring it "
+                "(jcode manages approvals itself)"
             )
     elif yolo and not _has_yolo_flag(agent_cmd):
         agent_cmd += " --yolo"

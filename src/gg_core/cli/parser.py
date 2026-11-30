@@ -35,14 +35,14 @@ def create_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Agent to use (default: the project's last-used agent, then "
-            "$GG_DEFAULT_AGENT or omp; e.g. dsh, omp, kimi, coder)"
+            "$GG_DEFAULT_AGENT or omp; e.g. dsh, jcode, omp, kimi, coder)"
         ),
     )
     start_parser.add_argument(
         "--model",
         "-m",
         dest="model",
-        help="Model to use (e.g., deepseek/deepseek-v4-pro) - omp, kimi, coder, opencode",
+        help="Model to use (e.g., deepseek/deepseek-v4-pro) - omp, jcode, kimi, coder, opencode",
     )
     start_parser.add_argument("--yolo", action="store_true", help="Enable YOLO mode")
     start_parser.add_argument(
@@ -151,8 +151,11 @@ def create_parser() -> argparse.ArgumentParser:
     logs_parser.add_argument(
         "--agent",
         "-a",
-        default=DEFAULT_AGENT,
-        help="Agent type for cleaning (omp, kimi, coder, etc.)",
+        default=None,
+        help=(
+            "Agent type for cleaning (default: the session's recorded agent, "
+            "then $GG_DEFAULT_AGENT; e.g. omp, jcode, kimi, coder)"
+        ),
     )
     logs_parser.add_argument(
         "--ts", action="store_true", help="Prefix lines with capture timestamp"
@@ -213,14 +216,14 @@ def create_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Agent to use (default: the project's last-used agent, then "
-            "$GG_DEFAULT_AGENT or omp; e.g. dsh, omp, kimi, coder)"
+            "$GG_DEFAULT_AGENT or omp; e.g. dsh, jcode, omp, kimi, coder)"
         ),
     )
     connect_parser.add_argument(
         "--model",
         "-m",
         dest="model",
-        help="Model to use (e.g., deepseek/deepseek-v4-pro) - omp, kimi, coder, opencode",
+        help="Model to use (e.g., deepseek/deepseek-v4-pro) - omp, jcode, kimi, coder, opencode",
     )
     connect_parser.add_argument("--yolo", action="store_true", help="Enable YOLO mode")
     connect_parser.add_argument(
