@@ -245,7 +245,14 @@ def find_jcode_session_path(
             recorded_path = Path(recorded)
         except (TypeError, ValueError):
             continue
-        if recorded_path not in targets and recorded_path.resolve() not in targets:
+        matched = recorded_path in targets
+        if not matched:
+            try:
+                matched = recorded_path.resolve() in targets
+            except (OSError, RuntimeError):
+                # Broken symlink / permission loop: not one of our workspaces.
+                matched = False
+        if not matched:
             continue
         mtime = _activity_mtime(path)
         if mtime > best_mtime:

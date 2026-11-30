@@ -185,13 +185,13 @@ __all__ = [
     "is_kimi_code_session",
     # jcode session transcript
     "find_jcode_session_path",
+    "read_jcode_messages",
     "extract_jcode_text",
     "detect_jcode_state",
     "detect_jcode_full_state",
     "is_jcode_session",
     # omp session transcript
     "find_omp_session_path",
-    "read_jcode_messages",
     "read_omp_entries",
     "extract_omp_text",
     "detect_omp_state",

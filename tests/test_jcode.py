@@ -506,6 +506,40 @@ class TestStatusDispatch:
         )
         assert status._project_transcript("proj") == ("jcode", session)
 
+    def test_fresh_fallback_transcript_is_used(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A transcript from a different agent is trusted while fresh."""
+        from gg_core.core import status
+
+        session = tmp_path / "omp.jsonl"
+        session.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(status, "resolve_agent", lambda project: "jcode")
+        monkeypatch.setattr(status, "find_jcode_session_path", lambda project: None)
+        monkeypatch.setattr(
+            status, "find_omp_session_path", lambda project: session
+        )
+        monkeypatch.setattr(status, "find_kimi_wire_path", lambda project: None)
+        assert status._project_transcript("proj") == ("omp-session", session)
+
+    def test_stale_fallback_transcript_is_ignored(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A stale transcript must not shadow the live agent's state."""
+        from gg_core.core import status
+
+        session = tmp_path / "omp.jsonl"
+        session.write_text("{}", encoding="utf-8")
+        old = time.time() - status._FALLBACK_TRANSCRIPT_MAX_AGE - 60
+        os.utime(session, (old, old))
+        monkeypatch.setattr(status, "resolve_agent", lambda project: "jcode")
+        monkeypatch.setattr(status, "find_jcode_session_path", lambda project: None)
+        monkeypatch.setattr(
+            status, "find_omp_session_path", lambda project: session
+        )
+        monkeypatch.setattr(status, "find_kimi_wire_path", lambda project: None)
+        assert status._project_transcript("proj") is None
+
     def test_detect_full_state_uses_jcode_reader(
         self, jcode_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

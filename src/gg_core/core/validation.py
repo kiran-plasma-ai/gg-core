@@ -113,13 +113,13 @@ def window_agent_hint(session_name: str) -> str | None:
     return None
 
 
-def _get_agent_from_session(session_name: str) -> str:
-    """Get agent for a session by checking tmux window name."""
-    return window_agent_hint(session_name) or DEFAULT_AGENT
-
-
 def infer_agent(session_name: str) -> str:
     """Infer agent type - prefers window name over session name.
+
+    The window name is authoritative when it identifies an agent, even when
+    that agent is ``DEFAULT_AGENT``: comparing the hint against the default
+    would discard a real default-agent hint and then mis-read a project name
+    such as ``kimi-tests`` as kimi.
 
     Args:
         session_name: Name of the tmux session
@@ -127,10 +127,9 @@ def infer_agent(session_name: str) -> str:
     Returns:
         Agent type string
     """
-    # Try window name first (more accurate)
-    agent = _get_agent_from_session(session_name)
-    if agent != DEFAULT_AGENT:
-        return agent
+    hint = window_agent_hint(session_name)
+    if hint:
+        return hint
 
     # Fallback to session name pattern
     name_lower = session_name.lower()

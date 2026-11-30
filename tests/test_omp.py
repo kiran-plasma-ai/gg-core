@@ -50,11 +50,16 @@ class TestEncodeCwd:
         assert _encode_cwd(tmp_path / "myproj") == "-myproj"
         assert _encode_cwd(tmp_path / "a" / "b") == "-a-b"
 
-    def test_temp_relative(self):
-        tmp = Path(tempfile.gettempdir())
-        assert _encode_cwd(tmp / "omp-probe") == "-tmp-omp-probe"
+    def test_temp_relative(self, monkeypatch, tmp_path):
+        # Pin both bases: with TMPDIR under $HOME (e.g. ~/.jcode-scratch)
+        # the home branch wins and the expected -tmp- prefix never appears.
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+        assert _encode_cwd(tmp_path / "tmp" / "omp-probe") == "-tmp-omp-probe"
 
-    def test_absolute_elsewhere(self):
+    def test_absolute_elsewhere(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
         assert _encode_cwd(Path("/srv/data/proj")) == "--srv-data-proj--"
 
 

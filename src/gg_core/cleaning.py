@@ -79,7 +79,6 @@ class AgentHandler:
     # Subclasses should override these
     SPINNER_CHARS: str = ""
     PROMPT_MARKERS: tuple[str, ...] = ()
-    TYPING_PATTERNS: tuple[re.Pattern[str], ...] = ()
     STATUS_PATTERNS: tuple[re.Pattern[str], ...] = ()
     ACTIVITY_PATTERNS: tuple[re.Pattern[str], ...] = ()
     _spinner_table: dict[int, int | None] | None = None
@@ -95,15 +94,11 @@ class AgentHandler:
         """Return True when a raw line is the live prompt being typed into.
 
         Default: a configured PROMPT_MARKER prefix. Agents whose live prompt
-        is not a static prefix (jcode renders ``N>``) override TYPING_PATTERNS
-        or this method.
+        is not a static prefix (jcode renders ``N>``) override this method.
         """
         lstrip_line = ansi_stripped.lstrip()
         if "✨" in ansi_stripped:
             return False
-        for pattern in self.TYPING_PATTERNS:
-            if pattern.match(lstrip_line):
-                return True
         return any(lstrip_line.startswith(marker) for marker in self.PROMPT_MARKERS)
 
     def _strip_spinners(self, line: str) -> str:

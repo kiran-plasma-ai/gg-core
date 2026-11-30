@@ -135,7 +135,7 @@ def _dispatch(args: argparse.Namespace) -> int:
     return handler()
 
 
-def _warn_dsh_unsupported_flags(
+def _warn_unsupported_agent_flags(
     agent: str, model: str | None, yolo: bool, auto: bool
 ) -> None:
     """Tell the user which gg flags the selected agent does not accept."""
@@ -176,7 +176,7 @@ def cmd_start(
 ) -> int:
     """Start a new session."""
     resolved_agent = resolve_project_agent(project, agent)
-    _warn_dsh_unsupported_flags(resolved_agent, model, yolo, auto)
+    _warn_unsupported_agent_flags(resolved_agent, model, yolo, auto)
     model_str = f" ({model})" if model else ""
     mode_str = ""
     if auto:
@@ -995,7 +995,7 @@ def cmd_connect(
                 )
     else:
         resolved_agent = resolve_project_agent(project, agent)
-        _warn_dsh_unsupported_flags(resolved_agent, model, yolo, auto)
+        _warn_unsupported_agent_flags(resolved_agent, model, yolo, auto)
         model_str = f" ({model})" if model else ""
         mode_str = ""
         if auto:

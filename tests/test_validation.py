@@ -5,8 +5,10 @@ from __future__ import annotations
 import pytest
 
 from gg_core._errors import ValidationError
+from gg_core.core import validation as validation_module
 from gg_core.core.validation import (
     DEFAULT_AGENT,
+    infer_agent,
     infer_agent_from_window,
     normalize_agent,
     validate_agent,
@@ -145,3 +147,26 @@ class TestValidateAgent:
         assert infer_agent_from_window("OpenCode") == "opencode"
         assert infer_agent_from_window("opencode session") == "opencode"
         assert infer_agent_from_window("OpenCode Project") == "opencode"
+
+
+class TestInferAgent:
+    """Tests for infer_agent (window hint then project name)."""
+
+    def test_window_hint_wins_even_when_it_is_the_default_agent(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A real default-agent window must not defer to the project name."""
+        monkeypatch.setattr(
+            validation_module, "window_agent_hint", lambda _name: DEFAULT_AGENT
+        )
+        assert infer_agent("kimi-tests") == DEFAULT_AGENT
+
+    def test_project_name_pattern_used_without_window_hint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(validation_module, "window_agent_hint", lambda _name: None)
+        assert infer_agent("kimi-tests") == "kimi"
+
+    def test_default_agent_when_nothing_matches(self, monkeypatch: pytest.MonkeyPatch):
+        monkeypatch.setattr(validation_module, "window_agent_hint", lambda _name: None)
+        assert infer_agent("plain-project") == DEFAULT_AGENT

@@ -1,11 +1,11 @@
 # gg-core
 
-![python](https://img.shields.io/badge/python-3.11%2B-blue)
-![tests](https://img.shields.io/badge/tests-435%20passing-success)
+![python](https://img.shields.io/badge/python-3.10%2B-blue)
+![tests](https://img.shields.io/badge/tests-500%20passing-success)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
 **One CLI to run a fleet of AI coding agents in tmux — start, steer, observe, and resume
-sessions for kimi, opencode, dsh, and more, from scripts or from your phone.**
+sessions for jcode, omp, kimi, dsh, and more, from scripts or from your phone.**
 
 GitGantt session-management core: a thin, tested wrapper around libtmux that treats each
 AI agent session as a managed unit with state detection (WORKING/IDLE), clean output
@@ -33,9 +33,9 @@ gg start myproject opencode -m gpt-4
 # Connect (start + attach)
 gg connect myproject
 
-# dsh-tui: resumes the project's newest dsh session automatically
-gg connect myproject dsh
-# ...and after `gg stop`, this remembers dsh and resumes the same project:
+# jcode: resumes the project's newest jcode session automatically
+gg connect myproject jcode
+# ...and after `gg stop`, this remembers jcode and resumes the same project:
 gg connect myproject
 
 # Send a command
@@ -51,7 +51,7 @@ gg ps
 gg stop myproject
 ```
 
-**Supported agents:** `omp` (default), `dsh`, `jcode`, `kimi`, `coder`, `grok`, `minimax`, `gemini`, `opencode`
+**Supported agents:** `jcode` (default), `omp`, `dsh`, `kimi`, `coder`, `grok`, `minimax`, `gemini`, `opencode`
 
 `gg start` / `gg connect` use the project's last-used agent when the agent
 argument is omitted, so a project started with `dsh` keeps resuming dsh after

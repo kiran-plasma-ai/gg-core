@@ -30,6 +30,9 @@ def _isolate_log_dir(tmp_path, monkeypatch):
     """Keep log, marker, and preference writes out of the real directories."""
     monkeypatch.setattr(session_module, "LOG_DIR", tmp_path)
     monkeypatch.setattr(session_module, "DATA_DIR", tmp_path / "data")
+    # start_session writes a systemd drop-in under $HOME/.config/systemd/user;
+    # without this the tests pollute the developer's real units.
+    monkeypatch.setenv("HOME", str(tmp_path))
     return tmp_path
 
 
@@ -219,6 +222,43 @@ class TestStartSession:
     @patch("gg_core.core.session.get_tmux")
     @patch("gg_core.core.session.run_cmd")
     @patch("gg_core.core.session.wait_for")
+    def test_start_without_agent_uses_remembered_agent(
+        self, mock_wait_for, mock_run_cmd, mock_get_tmux
+    ):
+        """Omitting the agent honors the preference, not a legacy default."""
+        mock_tmux = MagicMock()
+        mock_tmux.has_session.side_effect = [False, True]
+        mock_get_tmux.return_value = mock_tmux
+        mock_run_cmd.return_value = (True, "", "")
+        mock_wait_for.return_value = True
+
+        session_module.set_agent_preference("prefproj", "dsh")
+        start_session("prefproj")
+
+        assert session_module.recorded_agent("prefproj") == "dsh"
+
+    @patch("gg_core.core.session.get_tmux")
+    @patch("gg_core.core.session.run_cmd")
+    @patch("gg_core.core.session.wait_for")
+    def test_start_without_agent_falls_back_to_default(
+        self, mock_wait_for, mock_run_cmd, mock_get_tmux
+    ):
+        """With no preference, omitting the agent uses DEFAULT_AGENT."""
+        mock_tmux = MagicMock()
+        mock_tmux.has_session.side_effect = [False, True]
+        mock_get_tmux.return_value = mock_tmux
+        mock_run_cmd.return_value = (True, "", "")
+        mock_wait_for.return_value = True
+
+        start_session("defaultproj")
+
+        assert session_module.recorded_agent("defaultproj") == (
+            session_module.DEFAULT_AGENT
+        )
+
+    @patch("gg_core.core.session.get_tmux")
+    @patch("gg_core.core.session.run_cmd")
+    @patch("gg_core.core.session.wait_for")
     def test_start_reset_failed_not_loaded_is_quiet(
         self, mock_wait_for, mock_run_cmd, mock_get_tmux, caplog
     ):
@@ -288,6 +328,56 @@ class TestStartSession:
         with caplog.at_level(logging.WARNING, logger="gg_core.core.session"):
             start_session("p", "jcode")
         assert any("pins AGENT_CMD" in r.getMessage() for r in caplog.records)
+
+    @patch("gg_core.core.session.get_tmux")
+    @patch("gg_core.core.session.run_cmd")
+    @patch("gg_core.core.session.wait_for")
+    def test_drop_in_before_agent_conf_does_not_warn(
+        self, mock_wait_for, mock_run_cmd, mock_get_tmux, tmp_path, caplog
+    ):
+        """systemd applies drop-ins in name order; an earlier file loses."""
+        import logging
+
+        mock_tmux = MagicMock()
+        mock_tmux.has_session.side_effect = [False, True]
+        mock_get_tmux.return_value = mock_tmux
+        mock_run_cmd.return_value = (True, "", "")
+        mock_wait_for.return_value = True
+
+        drop_in = tmp_path / ".config" / "systemd" / "user" / "gg@p.service.d"
+        drop_in.mkdir(parents=True)
+        (drop_in / "00-sandbox.conf").write_text(
+            "[Service]\nEnvironment=AGENT_CMD=/usr/bin/omp\n", encoding="utf-8"
+        )
+
+        with caplog.at_level(logging.WARNING, logger="gg_core.core.session"):
+            start_session("p", "jcode")
+        assert not any("pins AGENT_CMD" in r.getMessage() for r in caplog.records)
+
+    @patch("gg_core.core.session.get_tmux")
+    @patch("gg_core.core.session.run_cmd")
+    @patch("gg_core.core.session.wait_for")
+    def test_commented_agent_cmd_does_not_warn(
+        self, mock_wait_for, mock_run_cmd, mock_get_tmux, tmp_path, caplog
+    ):
+        """A commented example is not an override."""
+        import logging
+
+        mock_tmux = MagicMock()
+        mock_tmux.has_session.side_effect = [False, True]
+        mock_get_tmux.return_value = mock_tmux
+        mock_run_cmd.return_value = (True, "", "")
+        mock_wait_for.return_value = True
+
+        drop_in = tmp_path / ".config" / "systemd" / "user" / "gg@p.service.d"
+        drop_in.mkdir(parents=True)
+        (drop_in / "zz-notes.conf").write_text(
+            "[Service]\n# Environment=AGENT_CMD=/usr/bin/omp\n", encoding="utf-8"
+        )
+
+        with caplog.at_level(logging.WARNING, logger="gg_core.core.session"):
+            start_session("p", "jcode")
+        assert not any("pins AGENT_CMD" in r.getMessage() for r in caplog.records)
 
     @patch("gg_core.core.session.dsh_live_tui")
     @patch("gg_core.core.session.get_tmux")

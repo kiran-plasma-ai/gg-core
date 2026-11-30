@@ -202,28 +202,70 @@ def discover_projects(
     return projects
 
 
+#: A transcript written by an agent other than the one the session records is
+#: only trusted while fresh. Otherwise a project that switched agents (e.g.
+#: kimi -> jcode) would inherit the previous agent's state and, worse, its
+#: stale pending question would make ``gg send`` queue messages forever.
+_FALLBACK_TRANSCRIPT_MAX_AGE = 3600.0
+
+
+def _is_fresh_transcript(path: Path) -> bool:
+    """Return True when a fallback transcript was modified recently."""
+    try:
+        return (time.time() - path.stat().st_mtime) < _FALLBACK_TRANSCRIPT_MAX_AGE
+    except OSError:
+        return False
+
+
 def _project_transcript(project: str) -> tuple[str, Path] | None:
     """Return (kind, path) of the authoritative transcript for a project.
 
-    Prefers the transcript matching the session's recorded agent, then any
-    transcript that exists.
+    The transcript matching the session's recorded agent is authoritative
+    whenever it exists. Transcripts of other agents are only a fallback while
+    fresh, so a stale file from a previous agent cannot shadow the live one.
     """
     agent = resolve_agent(project)
-    candidates: list[tuple[str, Path | None]] = []
+    primary: list[tuple[str, Path | None]] = []
+    fallback: list[tuple[str, Path | None]] = []
     if agent == "kimi":
-        candidates.append(("wire", find_kimi_wire_path(project)))
-        candidates.append(("omp-session", find_omp_session_path(project)))
-        candidates.append(("jcode", find_jcode_session_path(project)))
+        primary.append(("wire", find_kimi_wire_path(project)))
+        fallback.extend(
+            [
+                ("omp-session", find_omp_session_path(project)),
+                ("jcode", find_jcode_session_path(project)),
+            ]
+        )
     elif agent == "jcode":
-        candidates.append(("jcode", find_jcode_session_path(project)))
-        candidates.append(("omp-session", find_omp_session_path(project)))
-        candidates.append(("wire", find_kimi_wire_path(project)))
+        primary.append(("jcode", find_jcode_session_path(project)))
+        fallback.extend(
+            [
+                ("omp-session", find_omp_session_path(project)),
+                ("wire", find_kimi_wire_path(project)),
+            ]
+        )
+    elif agent == "omp":
+        primary.append(("omp-session", find_omp_session_path(project)))
+        fallback.extend(
+            [
+                ("wire", find_kimi_wire_path(project)),
+                ("jcode", find_jcode_session_path(project)),
+            ]
+        )
     else:
-        candidates.append(("omp-session", find_omp_session_path(project)))
-        candidates.append(("wire", find_kimi_wire_path(project)))
-        candidates.append(("jcode", find_jcode_session_path(project)))
-    for kind, path in candidates:
+        # dsh (projection cache is consulted separately), coder, gemini, …
+        # have no transcript format of their own.
+        fallback.extend(
+            [
+                ("omp-session", find_omp_session_path(project)),
+                ("wire", find_kimi_wire_path(project)),
+                ("jcode", find_jcode_session_path(project)),
+            ]
+        )
+    for kind, path in primary:
         if path is not None and path.exists():
+            return kind, path
+    for kind, path in fallback:
+        if path is not None and path.exists() and _is_fresh_transcript(path):
             return kind, path
     return None
 

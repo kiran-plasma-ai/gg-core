@@ -200,6 +200,22 @@ def _has_yolo_flag(cmd: str) -> bool:
         return "--yolo" in cmd  # fallback
 
 
+def _pinned_agent_cmd(text: str) -> str | None:
+    """Return the AGENT_CMD value assigned by a systemd drop-in, if any.
+
+    Only real ``Environment=`` assignments count: commented-out examples are
+    ignored, and a different variable (``OTHER_AGENT_CMD``) does not match.
+    """
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")):
+            continue
+        match = re.search(r"\bAGENT_CMD=(\S.*)$", stripped)
+        if match:
+            return match.group(1).strip()
+    return None
+
+
 def _build_agent_command(
     project: str,
     agent: str,
@@ -463,7 +479,7 @@ def ensure_kimi_workspace_trust(project: str) -> None:
 
 def start_session(
     project: str,
-    agent: str = "kimi",
+    agent: str | None = None,
     *,
     model: str | None = None,
     yolo: bool = False,
@@ -473,7 +489,8 @@ def start_session(
 
     Args:
         project: Project name
-        agent: Agent to use
+        agent: Agent to use. When omitted, the project's remembered agent is
+            used, then ``DEFAULT_AGENT`` (same resolution as the CLI).
         model: Optional model to use (e.g., "minimax-m27-highspeed")
         yolo: Enable YOLO mode (auto-approval). Deprecated for kimi; use ``auto``.
         auto: Start agent in auto permission mode (kimi-code ``--auto``).
@@ -484,7 +501,7 @@ def start_session(
         SessionError: If start fails
     """
     validate_project(project)
-    agent = validate_agent(agent)
+    agent = resolve_project_agent(project, agent)
 
     tmux = get_tmux()
 
@@ -558,30 +575,29 @@ def start_session(
         (override_dir / "agent.conf").write_text(
             f"[Service]\nEnvironment=AGENT_CMD={shlex.quote(agent_cmd)}\n"
         )
-        # Other drop-ins may pin AGENT_CMD (e.g. a bubblewrap sandbox). systemd
-        # reads them after agent.conf, so they win: the session then runs a
+        # Other drop-ins may pin AGENT_CMD (e.g. a bubblewrap sandbox).
+        # systemd applies drop-ins in lexicographic filename order, so only
+        # files sorting after agent.conf win: the session then runs a
         # different command than the agent recorded in the marker.
         for other in override_dir.glob("*.conf"):
-            if other.name == "agent.conf":
+            if other.name <= "agent.conf":
                 continue
             try:
                 text = other.read_text(encoding="utf-8")
             except OSError:
                 continue
-            if "AGENT_CMD" in text:
-                pinned = next(
-                    (ln.strip() for ln in text.splitlines() if "AGENT_CMD" in ln),
-                    "",
-                )
-                logger.warning(
-                    "drop-in %s pins AGENT_CMD (%s), overriding agent.conf; "
-                    "session '%s' records '%s' but may run what the drop-in "
-                    "pins",
-                    other,
-                    pinned[:160],
-                    project,
-                    agent,
-                )
+            pinned = _pinned_agent_cmd(text)
+            if pinned is None:
+                continue
+            logger.warning(
+                "drop-in %s pins AGENT_CMD (%s), overriding agent.conf; "
+                "session '%s' records '%s' but may run what the drop-in "
+                "pins",
+                other,
+                pinned[:160],
+                project,
+                agent,
+            )
     except OSError:
         # Fall back to global set-environment on filesystem error (e.g. tests
         # without a real home directory, read-only filesystems).
