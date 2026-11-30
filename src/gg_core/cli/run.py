@@ -983,6 +983,16 @@ def cmd_connect(
 
     if project in sessions:
         print(f"Session '{project}' already running, attaching...")
+        if agent:
+            running_agent = resolve_agent(project)
+            requested = validate_agent(agent)
+            if running_agent != requested:
+                print(
+                    f"note: the session runs {running_agent}; '{agent}' only "
+                    f"applies to a new start (gg stop {project} first, or "
+                    f"gg restart {project} after `gg agent {project} {agent}`)",
+                    file=sys.stderr,
+                )
     else:
         resolved_agent = resolve_project_agent(project, agent)
         _warn_dsh_unsupported_flags(resolved_agent, model, yolo, auto)

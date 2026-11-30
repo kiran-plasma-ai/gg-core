@@ -100,3 +100,32 @@ class TestWiring:
     def test_parser_optional_agent(self) -> None:
         args = run_mod.create_parser().parse_args(["agent", "proj"])
         assert args.agent is None
+
+
+class TestConnectAgentMismatch:
+    def _patch(self, monkeypatch: pytest.MonkeyPatch, running: str):
+        monkeypatch.setattr(run_mod, "list_sessions", lambda: ["proj"])
+        monkeypatch.setattr(run_mod, "resolve_agent", lambda project: running)
+        monkeypatch.setattr(run_mod, "_attach_to_session", lambda project: None)
+
+    def test_warns_when_explicit_agent_differs(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self._patch(monkeypatch, "omp")
+        run_mod.cmd_connect("proj", "jcode")
+        err = capsys.readouterr().err
+        assert "runs omp" in err and "new start" in err
+
+    def test_no_warning_when_agent_matches(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self._patch(monkeypatch, "jcode")
+        run_mod.cmd_connect("proj", "jcode")
+        assert capsys.readouterr().err == ""
+
+    def test_no_warning_without_explicit_agent(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        self._patch(monkeypatch, "omp")
+        run_mod.cmd_connect("proj", None)
+        assert capsys.readouterr().err == ""
