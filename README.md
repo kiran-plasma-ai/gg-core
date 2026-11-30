@@ -57,6 +57,69 @@ gg stop myproject
 argument is omitted, so a project started with `dsh` keeps resuming dsh after
 a `gg stop`. An explicit agent still overrides it.
 
+### Delegating work to another session
+
+`gg send` is the transport between sessions, but a bare "review and publish X"
+makes the sender poll: check pickup, check response, re-check, wait, re-check.
+Three commands replace that loop.
+
+**1. Write one self-contained brief.** The target session cannot see the
+sender's conversation, its files, or its assumptions. Put everything in the
+message:
+
+```text
+Task: <one line, imperative>
+Inputs: <repo/dir, branch, commit, file paths>
+Done when: <observable acceptance criteria: command, exit code, artifact>
+Gates: <tests/lint/audit the work must pass, and who runs them>
+Do not: <scope limits, files to leave alone, actions needing approval>
+Report: <what to send back: commit range, ledger row, blockers>
+```
+
+Keep it under ~200 lines; if it needs more, the task is probably two tasks.
+
+**2. Send and wait in one step.**
+
+```bash
+gg send target "<brief>"            # ask-aware: queues if the target is in a form
+gg wait target --idle --timeout 900 # blocks until the turn ends
+echo $?                             # 0 done, 1 timeout, 3 no such session
+gg logs target 40                   # the answer, cleaned for the target's agent
+```
+
+`gg wait --idle` watches the agent's own state (transcript or pane), so it does
+not depend on output volume. Prefer it over polling `gg logs` in a loop, and
+over `--changed`: a fullscreen TUI repaints its spinner continuously, so
+`--changed` returns almost immediately and tells you nothing.
+
+**3. Handle the two exits that are not success.**
+
+| What happened | Command | Notes |
+|---|---|---|
+| Target asks a question (`awaiting_input`) | `gg answer target` to print the form, `gg answer target 2` (index), `gg answer target "label"`, or free text | `gg wait --blocked` returns as soon as this state is reached |
+| Target failed | `gg ps`, then `gg logs target --raw` | `SessionState.FAILED` comes from the transcript, not the pane |
+| Timeout | one `gg ps --json` + one `gg logs target 40` | decide: wait longer, answer, or take the work back; do not re-send the same brief (it queues a second copy) |
+
+**Polling pattern that scales:** for N sessions, one call beats N loops.
+
+```bash
+gg ps --json                      # state, agent, idle seconds for every session
+gg wait a --idle --timeout 900 &  # or fan out in parallel
+gg wait b --blocked --timeout 900 &
+wait
+```
+
+From Python, the same primitives are `send_command`, `detect_full_state`,
+`get_pending_question`, `get_project_status`, and `wait_for_state`.
+
+**Anti-patterns**
+
+- Sending a second brief while the first is running: both are typed, in order,
+  and the target only sees the second after it finishes the first.
+- Re-reading the pane with `tmux capture-pane` between waits: `gg logs` already
+  strips spinners, tool rows and the typing region.
+- Treating "sent" as "accepted": only the target's report closes the loop.
+
 ### Supported harnesses
 
 `jcode` is the default; pick another with `gg start <project> <agent>` or change the
