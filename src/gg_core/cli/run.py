@@ -23,6 +23,7 @@ from .._config import (
     DEFAULT_AGENT,
     LOGS_DEFAULT_LINES,
     find_dsh_binary,
+    find_jcode_binary,
     find_omp_binary,
 )
 from .._errors import (
@@ -1166,6 +1167,7 @@ def cmd_doctor(fix: bool = False) -> int:
         # so doctor agrees with the command the sessions actually run.
         "omp": [find_omp_binary()],
         "dsh": [find_dsh_binary()],
+        "jcode": [find_jcode_binary()],
         "kimi": [_which("kimi"), Path.home() / ".kimi-code" / "bin" / "kimi"],
     }
     for agent, candidates in agent_binaries.items():
