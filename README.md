@@ -78,12 +78,23 @@ Report: <what to send back: commit range, ledger row, blockers>
 
 Keep it under ~200 lines; if it needs more, the task is probably two tasks.
 
-**2. Send and wait in one step.**
+**2. Send and wait in one call.**
+
+```bash
+gg send target "<brief>" --wait --wait-timeout 900
+echo $?    # 0 settled (answer printed), 1 timeout or failed, 3 no such session
+```
+
+`--wait` blocks until the target finishes the turn and prints its answer, so
+the sender makes one call instead of polling. It treats idle, awaiting-input
+and failed as settled, and gives an instantly-finished turn a short grace
+period so the wait cannot return before the target started.
+
+If the sender must not block, the same thing in two steps:
 
 ```bash
 gg send target "<brief>"            # ask-aware: queues if the target is in a form
-gg wait target --idle --timeout 900 # blocks until the turn ends
-echo $?                             # 0 done, 1 timeout, 3 no such session
+gg wait target --idle --timeout 900 # 0 done, 1 timeout, 3 no such session
 gg logs target 40                   # the answer, cleaned for the target's agent
 ```
 
@@ -111,6 +122,11 @@ wait
 
 From Python, the same primitives are `send_command`, `detect_full_state`,
 `get_pending_question`, `get_project_status`, and `wait_for_state`.
+
+`gg send --help` prints this recipe, and a scripted (piped) `gg send` without
+`--wait` adds a one-line hint pointing at it, so an agent driving `gg` learns
+the next step on its first call. Set `GG_HINTS=1` to see the hints at a
+terminal too.
 
 **Anti-patterns**
 

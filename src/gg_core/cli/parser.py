@@ -130,6 +130,28 @@ def create_parser() -> argparse.ArgumentParser:
     send_parser = subparsers.add_parser(
         "send",
         help="Send a command to a session",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "delegation recipe:\n"
+            '  gg send <project> "<brief>" --wait\n'
+            "\n"
+            "  write the brief self-contained, because the target cannot see your\n"
+            "  conversation or files:\n"
+            "    Task:     one line, imperative\n"
+            "    Inputs:   repo/dir, branch, commit, paths\n"
+            "    Done when: observable acceptance check (command, exit code, artifact)\n"
+            "    Gates:    tests/lint/audit that must pass, and who runs them\n"
+            "    Do not:   scope limits, files to leave alone, actions needing approval\n"
+            "    Report:   what to send back (commit range, ledger row, blockers)\n"
+            "\n"
+            "  --wait blocks until the target finishes the turn and prints its answer:\n"
+            "    exit 0 = settled, 1 = timeout or failed, 3 = no such session\n"
+            "\n"
+            "  target asks a question -> gg answer <project>   (gg send queues while\n"
+            "  a form is up instead of typing into it)\n"
+            "  re-check -> gg ps --json     read again -> gg logs <project> 40\n"
+            "  do not re-send while it works: the second copy runs after the first\n"
+        ),
     )
     send_parser.add_argument("project", help="Project name")
     send_parser.add_argument("message", help="Message to send")
@@ -140,6 +162,17 @@ def create_parser() -> argparse.ArgumentParser:
         "--no-queue",
         action="store_true",
         help="Refuse instead of queueing when the session awaits input",
+    )
+    send_parser.add_argument(
+        "--wait",
+        action="store_true",
+        help="Block until the target finishes the turn, then print its answer",
+    )
+    send_parser.add_argument(
+        "--wait-timeout",
+        type=float,
+        default=900.0,
+        help="Seconds to wait with --wait (default: 900)",
     )
 
     # answer command
@@ -198,15 +231,24 @@ def create_parser() -> argparse.ArgumentParser:
     wait_parser.add_argument("project", help="Project name")
     wait_modes = wait_parser.add_mutually_exclusive_group(required=True)
     wait_modes.add_argument(
-        "--idle", action="store_const", const="idle", dest="mode",
+        "--idle",
+        action="store_const",
+        const="idle",
+        dest="mode",
         help="Wait until the session is idle",
     )
     wait_modes.add_argument(
-        "--blocked", action="store_const", const="blocked", dest="mode",
+        "--blocked",
+        action="store_const",
+        const="blocked",
+        dest="mode",
         help="Wait until awaiting_input or failed",
     )
     wait_modes.add_argument(
-        "--changed", action="store_const", const="changed", dest="mode",
+        "--changed",
+        action="store_const",
+        const="changed",
+        dest="mode",
         help="Wait until the pane content changes",
     )
     wait_parser.add_argument(

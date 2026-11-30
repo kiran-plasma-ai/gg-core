@@ -37,6 +37,7 @@ from .._errors import (
 from .._types import AgentQuestion, PendingQuestion, SessionState
 from .._version import version_string
 from ..cleaning import LineType, TmuxCleaner
+from ..core.extraction import detect_quota_error, get_latest_response
 from ..core.hosts import (
     check_host,
     collect_all_ps,
@@ -104,11 +105,14 @@ def _dispatch(args: argparse.Namespace) -> int:
         ),
         "ps": lambda: cmd_ps(as_json=args.json, all_hosts=args.all),
         "hosts": lambda: cmd_hosts(as_json=args.json),
-        "wait": lambda: cmd_wait(
-            args.project, mode=args.mode, timeout=args.timeout
-        ),
+        "wait": lambda: cmd_wait(args.project, mode=args.mode, timeout=args.timeout),
         "send": lambda: cmd_send(
-            args.project, args.message, reply=args.reply, no_queue=args.no_queue
+            args.project,
+            args.message,
+            reply=args.reply,
+            no_queue=args.no_queue,
+            wait=args.wait,
+            wait_timeout=args.wait_timeout,
         ),
         "answer": lambda: cmd_answer(args.project, list(args.answers)),
         "logs": lambda: cmd_logs(
@@ -148,8 +152,7 @@ def _warn_unsupported_agent_flags(
             )
         if yolo or auto:
             print(
-                "note: jcode has no --yolo/--auto flag; jcode manages "
-                "approvals itself",
+                "note: jcode has no --yolo/--auto flag; jcode manages approvals itself",
                 file=sys.stderr,
             )
         return
@@ -503,8 +506,18 @@ def cmd_hosts(as_json: bool = False) -> int:
             table.append((h.name, h.ssh or "(local)", h.dir, "no", "-"))
             continue
         ok, detail = check_host(h)
-        table.append((h.name, h.ssh or "(local)", h.dir, "yes", "yes" if ok else f"no ({detail})"))
-    widths = [max(len(h), *(len(row[i]) for row in table)) for i, h in enumerate(headers)]
+        table.append(
+            (
+                h.name,
+                h.ssh or "(local)",
+                h.dir,
+                "yes",
+                "yes" if ok else f"no ({detail})",
+            )
+        )
+    widths = [
+        max(len(h), *(len(row[i]) for row in table)) for i, h in enumerate(headers)
+    ]
     print("  ".join(h.ljust(widths[i]) for i, h in enumerate(headers)))
     print("  ".join("-" * w for w in widths))
     for row in table:
@@ -576,8 +589,40 @@ def _safe_full_state(project: str) -> SessionState:
         return SessionState.UNKNOWN
 
 
+def _hint(text: str) -> None:
+    """Agent-facing guidance on stderr; interactive shells stay quiet.
+
+    Piped/scripted callers (agents) get the next step on the first call;
+    a human at a terminal does not see repeated hints. ``GG_HINTS=1`` forces
+    them on.
+    """
+    if os.environ.get("GG_HINTS") == "1" or not sys.stderr.isatty():
+        print(f"hint: {text}", file=sys.stderr)
+
+
+#: A turn that never reports WORKING and produces no new text still settles
+#: after this grace period (an agent can act without emitting a message).
+SEND_WAIT_GRACE = 30.0
+#: How long to wait for a lagging transcript after the turn looked finished.
+SEND_WAIT_ANSWER_GRACE = 15.0
+#: Default budget for ``gg send --wait``.
+SEND_WAIT_TIMEOUT = 900.0
+#: Seconds between state polls while waiting.
+SEND_WAIT_INTERVAL = 1.0
+#: While the target reports WORKING, check the pane for a provider error this
+#: often. A quota-exhausted agent can retry forever behind a spinner, which the
+#: state model can only call WORKING; without this the sender waits the full
+#: timeout to learn nothing.
+SEND_WAIT_QUOTA_CHECK = 5.0
+
+
 def cmd_send(
-    project: str, message: str, reply: bool = False, no_queue: bool = False
+    project: str,
+    message: str,
+    reply: bool = False,
+    no_queue: bool = False,
+    wait: bool = False,
+    wait_timeout: float = SEND_WAIT_TIMEOUT,
 ) -> int:
     """Send a command to a session, without typing into a modal form.
 
@@ -585,6 +630,10 @@ def cmd_send(
     up), typing would be swallowed by the form: the message is queued
     instead and delivered by the next ``gg send``/``gg answer`` once the
     form clears. ``--no-queue`` refuses instead.
+
+    With ``wait``, blocks until the target finishes the turn (idle, or
+    awaiting input / failed) and prints the answer, so a delegating session
+    does not poll.
     """
     validate_project(project)
     if reply:
@@ -617,9 +666,143 @@ def cmd_send(
     if delivered:
         print(f"✓ Delivered {delivered} queued message(s) to {project}")
 
+    baseline = _safe_latest_response(project) if wait else []
     send_command(project, message)
     print(f"✓ Sent to {project}")
+    if wait:
+        return _wait_after_send(project, timeout=wait_timeout, baseline=baseline)
+    _hint(
+        f"next: gg send {project} '<brief>' --wait "
+        f"(blocks and prints the answer, see gg send --help). or now: "
+        f"gg wait {project} --idle --timeout 900 && gg logs {project} 40"
+    )
     return 0
+
+
+def _wait_after_send(
+    project: str,
+    *,
+    timeout: float,
+    baseline: list[str] | None = None,
+    interval: float = SEND_WAIT_INTERVAL,
+    grace: float = SEND_WAIT_GRACE,
+) -> int:
+    """Wait for a just-sent turn to finish, then print the answer.
+
+    ``baseline`` is the target's output before the send. An idle state alone
+    is not proof the turn ran: a TUI shows idle until the agent picks the
+    message up, and a provider error can leave it idle with no output. The
+    wait therefore also requires evidence (WORKING observed, or new text), and
+    falls back to ``grace`` for turns that act without saying anything.
+
+    Returns 0 when the session settles (idle or awaiting input), 1 on timeout
+    or a failed session (still prints whatever answer exists), 3 when the
+    session disappeared.
+    """
+    baseline = baseline or []
+    start = time.monotonic()
+    deadline = start + max(timeout, 0.0)
+    saw_working = False
+    next_quota_check = start + SEND_WAIT_QUOTA_CHECK
+    while True:
+        answer_changed = False
+        if get_pane(project) is None:
+            print(f"Session not found: {project}", file=sys.stderr)
+            return 3
+        try:
+            state = detect_full_state(project)
+        except Exception as e:  # noqa: BLE001 - detection failure is not fatal
+            print(f"warning: state detection failed ({e})", file=sys.stderr)
+            state = SessionState.UNKNOWN
+
+        if state == SessionState.WORKING:
+            saw_working = True
+            if time.monotonic() >= next_quota_check:
+                next_quota_check = time.monotonic() + SEND_WAIT_QUOTA_CHECK
+                quota = _pane_quota_error(project)
+                if quota:
+                    print(f"{project}: failed")
+                    print(quota)
+                    return 1
+        settled = state in (SessionState.AWAITING_INPUT, SessionState.FAILED)
+        if state == SessionState.IDLE:
+            answer_changed = _safe_latest_response(project) != baseline
+            if saw_working or answer_changed or time.monotonic() - start >= grace:
+                settled = True
+        if settled:
+            if saw_working and not answer_changed:
+                _await_answer_change(
+                    project,
+                    baseline,
+                    min(SEND_WAIT_ANSWER_GRACE, max(deadline - time.monotonic(), 0.0)),
+                    interval,
+                )
+            return _report_send_outcome(project, state, baseline)
+        if time.monotonic() >= deadline:
+            print(
+                f"Timeout ({timeout:.0f}s) waiting for {project} to finish "
+                f"(last: {state.value})",
+                file=sys.stderr,
+            )
+            _hint(
+                f"inspect once: gg ps --json && gg logs {project} 40; "
+                f"answer a form with: gg answer {project}; "
+                f"do not re-send (it queues a second copy)"
+            )
+            return 1
+        time.sleep(interval)
+
+
+def _safe_latest_response(project: str) -> list[str]:
+    """Latest answer lines, or ``[]`` when the read fails."""
+    try:
+        return [line for line in get_latest_response(project) if line.strip()]
+    except Exception:  # noqa: BLE001 - a failed read is not fatal here
+        return []
+
+
+def _pane_quota_error(project: str) -> str | None:
+    """Provider usage-limit line visible in the pane, if any."""
+    try:
+        return detect_quota_error(capture_pane(project, lines=200))
+    except Exception:  # noqa: BLE001 - best-effort diagnosis
+        return None
+
+
+def _await_answer_change(
+    project: str, baseline: list[str], budget: float, interval: float
+) -> None:
+    """Give a batch-flushed transcript time to publish the reply."""
+    deadline = time.monotonic() + budget
+    while time.monotonic() < deadline:
+        if _safe_latest_response(project) != baseline:
+            return
+        time.sleep(interval)
+
+
+def _report_send_outcome(
+    project: str, state: SessionState, baseline: list[str] | None = None
+) -> int:
+    """Print the settled state and the target's answer."""
+    print(f"{project}: {state.value}")
+    lines = _safe_latest_response(project)
+    if baseline and lines == baseline:
+        print(
+            f"warning: no new output from {project}; the turn did not produce "
+            f"a message (check gg logs {project} 40)",
+            file=sys.stderr,
+        )
+        lines = []
+    if state == SessionState.FAILED and not lines:
+        # A failed transcript often carries no answer text, only a provider
+        # error in the pane (quota, auth). Report it so the sender does not
+        # have to go digging on the first call.
+        quota = _pane_quota_error(project)
+        if quota:
+            print(quota)
+    for line in lines:
+        print(line)
+    return 1 if state == SessionState.FAILED else 0
 
 
 def _resolve_answer(question: AgentQuestion, answer: str) -> str:
@@ -1076,9 +1259,7 @@ def cmd_wait(
         time.sleep(interval)
 
 
-def _path_mechanism(
-    home: Path, symlink: Path | None = None
-) -> tuple[str, list[Path]]:
+def _path_mechanism(home: Path, symlink: Path | None = None) -> tuple[str, list[Path]]:
     """Return (description, missing-rc-files) for how gg gets on PATH.
 
     Mechanism is 'symlink' when /usr/local/bin/gg exists, 'rc block' when a
