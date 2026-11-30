@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 
-from .._config import DEFAULT_AGENT, LOGS_DEFAULT_LINES
+from .._config import LOGS_DEFAULT_LINES
 from .._version import version_string
 
 

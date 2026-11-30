@@ -15,6 +15,7 @@ from pathlib import Path
 from .._errors import TmuxError, ValidationError
 from .._types import AgentState, PendingQuestion, ProjectStatus, SessionState
 from .extraction import detect_state_from_lines, get_latest_response
+from .jcode import detect_jcode_full_state, find_jcode_session_path
 from .omp import (
     detect_omp_full_state,
     find_omp_pending_question,

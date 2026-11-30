@@ -1,0 +1,381 @@
+"""Tests for the jcode session transcript reader and integration."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from gg_core._types import AgentState, SessionState
+from gg_core.core import jcode
+from gg_core.core import session as session_mod
+
+
+def _message(mid: str, role: str, text: str, *, kind: str = "text") -> dict:
+    return {
+        "id": mid,
+        "role": role,
+        "content": [{"type": kind, "text": text}],
+        "timestamp": "2026-11-30T06:29:49.552616355Z",
+    }
+
+
+def _checkpoint(
+    project_dir: Path,
+    *,
+    session_id: str = "session_test_1796020000000_abcdef",
+    messages: list[dict] | None = None,
+    status: object = "Active",
+    parent_id: str | None = None,
+) -> dict:
+    return {
+        "id": session_id,
+        "parent_id": parent_id,
+        "title": "test session",
+        "created_at": "2026-11-30T06:29:49.552616355Z",
+        "updated_at": "2026-11-30T06:29:49.552616355Z",
+        "working_dir": str(project_dir),
+        "status": status,
+        "messages": messages
+        if messages is not None
+        else [
+            {
+                **_message("m1", "user", "context"),
+                "display_role": "system",
+            },
+            _message("m2", "user", "Reply with exactly: OK"),
+        ],
+    }
+
+
+@pytest.fixture
+def jcode_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point jcode at a throwaway state directory."""
+    home = tmp_path / ".jcode"
+    (home / "sessions").mkdir(parents=True)
+    monkeypatch.setenv("JCODE_HOME", str(home))
+    return home
+
+
+def _write(
+    jcode_home: Path,
+    project_dir: Path,
+    *,
+    name: str = "session_test_1796020000000_abcdef",
+    checkpoint: dict | None = None,
+    journal: list[dict] | None = None,
+    mtime: float | None = None,
+) -> Path:
+    sessions = jcode_home / "sessions"
+    path = sessions / f"{name}.json"
+    path.write_text(
+        json.dumps(checkpoint or _checkpoint(project_dir)), encoding="utf-8"
+    )
+    if journal:
+        journal_path = sessions / f"{name}.journal.jsonl"
+        journal_path.write_text(
+            "\n".join(json.dumps(entry) for entry in journal) + "\n",
+            encoding="utf-8",
+        )
+        if mtime is not None:
+            os.utime(journal_path, (mtime, mtime))
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+class TestFindSession:
+    def test_matches_working_dir(self, jcode_home: Path, tmp_path: Path) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(jcode_home, project)
+        found = jcode.find_jcode_session_path("proj", working_dir=str(project))
+        assert found == path
+
+    def test_ignores_other_working_dirs(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        other = tmp_path / "other"
+        other.mkdir()
+        _write(jcode_home, other)
+        assert jcode.find_jcode_session_path("proj", working_dir="/nonexistent") is None
+
+    def test_newest_wins_by_journal_mtime(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        now = time.time()
+        _write(
+            jcode_home,
+            project,
+            name="session_old_1_aaaaaaaa",
+            checkpoint=_checkpoint(project, session_id="session_old_1_aaaaaaaa"),
+            mtime=now - 300,
+        )
+        new = _write(
+            jcode_home,
+            project,
+            name="session_new_2_bbbbbbbb",
+            checkpoint=_checkpoint(project, session_id="session_new_2_bbbbbbbb"),
+            journal=[{"meta": {}, "append_messages": []}],
+            mtime=now,
+        )
+        assert jcode.find_jcode_session_path("proj", working_dir=str(project)) == new
+
+    def test_swarm_children_skipped(self, jcode_home: Path, tmp_path: Path) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        now = time.time()
+        _write(
+            jcode_home,
+            project,
+            name="session_root_1_aaaaaaaa",
+            checkpoint=_checkpoint(project, session_id="session_root_1_aaaaaaaa"),
+            mtime=now - 60,
+        )
+        _write(
+            jcode_home,
+            project,
+            name="session_child_2_bbbbbbbb",
+            checkpoint=_checkpoint(
+                project, session_id="session_child_2_bbbbbbbb", parent_id="session_root_1_aaaaaaaa"
+            ),
+            mtime=now,
+        )
+        found = jcode.find_jcode_session_path("proj", working_dir=str(project))
+        assert found is not None and "session_root" in found.name
+
+    def test_latest_id_and_is_session(self, jcode_home: Path, tmp_path: Path) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        _write(jcode_home, project)
+        assert (
+            jcode.latest_jcode_session_id("proj", working_dir=str(project))
+            == "session_test_1796020000000_abcdef"
+        )
+        assert jcode.is_jcode_session("proj", working_dir=str(project)) is True
+
+    def test_stale_session_not_fresh(self, jcode_home: Path, tmp_path: Path) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        _write(jcode_home, project, mtime=time.time() - 7200)
+        assert jcode.is_jcode_session("proj", working_dir=str(project)) is False
+
+
+class TestMessages:
+    def test_journal_appends_merged(self, jcode_home: Path, tmp_path: Path) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(
+            jcode_home,
+            project,
+            journal=[
+                {
+                    "meta": {},
+                    "append_messages": [_message("m3", "assistant", "OK")],
+                }
+            ],
+        )
+        roles = [m["role"] for m in jcode.read_jcode_messages(path)]
+        assert roles == ["user", "user", "assistant"]
+
+    def test_duplicate_ids_deduped(self, jcode_home: Path, tmp_path: Path) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(
+            jcode_home,
+            project,
+            journal=[
+                {
+                    "meta": {},
+                    "append_messages": [
+                        _message("m2", "user", "Reply with exactly: OK"),
+                        _message("m3", "assistant", "OK"),
+                    ],
+                }
+            ],
+        )
+        ids = [m.get("id") for m in jcode.read_jcode_messages(path)]
+        assert ids == ["m1", "m2", "m3"]
+
+    def test_missing_journal_is_fine(self, jcode_home: Path, tmp_path: Path) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(jcode_home, project)
+        assert len(jcode.read_jcode_messages(path)) == 2
+
+
+class TestExtraction:
+    def test_answers_text_only_after_last_user(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(
+            jcode_home,
+            project,
+            journal=[
+                {
+                    "meta": {},
+                    "append_messages": [
+                        _message("m3", "assistant", "TUI_TEST_OK"),
+                        _message("m4", "assistant", "hidden reasoning", kind="reasoning"),
+                    ],
+                }
+            ],
+        )
+        assert jcode.extract_jcode_text(path) == ["TUI_TEST_OK"]
+
+    def test_later_turn_wins(self, jcode_home: Path, tmp_path: Path) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(
+            jcode_home,
+            project,
+            journal=[
+                {
+                    "meta": {},
+                    "append_messages": [
+                        _message("m3", "assistant", "first answer"),
+                        _message("m4", "user", "second question"),
+                        _message("m5", "assistant", "second answer"),
+                    ],
+                }
+            ],
+        )
+        assert jcode.extract_jcode_text(path) == ["second answer"]
+
+
+class TestState:
+    def _path(self, jcode_home: Path, project: Path, **kwargs) -> Path:
+        return _write(jcode_home, project, **kwargs)
+
+    def test_trailing_user_means_working(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = self._path(jcode_home, project)
+        assert jcode.detect_jcode_state(path) == AgentState.WORKING
+
+    def test_trailing_assistant_means_idle(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = self._path(
+            jcode_home,
+            project,
+            journal=[
+                {
+                    "meta": {},
+                    "append_messages": [_message("m3", "assistant", "done")],
+                }
+            ],
+        )
+        assert jcode.detect_jcode_state(path) == AgentState.IDLE
+
+    def test_crashed_is_not_working(self, jcode_home: Path, tmp_path: Path) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = self._path(
+            jcode_home,
+            project,
+            checkpoint=_checkpoint(
+                project, status={"Crashed": {"message": "exited"}}
+            ),
+        )
+        assert jcode.detect_jcode_state(path) == AgentState.IDLE
+        assert jcode.detect_jcode_full_state(path) == SessionState.FAILED
+
+    def test_full_state_working_and_idle(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = self._path(jcode_home, project)
+        assert jcode.detect_jcode_full_state(path) == SessionState.WORKING
+
+    def test_empty_session_unknown(self, jcode_home: Path, tmp_path: Path) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = self._path(
+            jcode_home, project, checkpoint=_checkpoint(project, messages=[])
+        )
+        assert jcode.detect_jcode_state(path) == AgentState.UNKNOWN
+
+
+class TestSessionIntegration:
+    def test_resume_id_appended(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            session_mod, "jcode_latest_session_id", lambda project: "session_x_1_abc"
+        )
+        cmd = session_mod._build_agent_command("proj", "jcode")
+        assert "--resume session_x_1_abc" in cmd
+
+    def test_resume_not_duplicated(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("GG_JCODE_CMD", "jcode --no-update --resume session_y_2_def")
+        monkeypatch.setattr(
+            session_mod, "jcode_latest_session_id", lambda project: "session_x_1_abc"
+        )
+        cmd = session_mod._build_agent_command("proj", "jcode")
+        assert cmd.count("--resume") == 1
+        assert "session_y_2_def" in cmd
+
+    def test_model_flag_appended(self) -> None:
+        from gg_core._config import get_agent_command
+
+        cmd = get_agent_command(
+            "jcode", "proj", model="claude-opus-4-6", auto=False
+        )
+        parts = cmd.split()
+        assert parts[parts.index("-m") + 1] == "claude-opus-4-6"
+        assert "--no-update" in parts
+
+
+class TestCleaning:
+    def _clean(self, *lines: str) -> list:
+        from gg_core.cleaning import clean_logs
+
+        return clean_logs(list(lines), agent="jcode")
+
+    def test_status_bar_dropped(self) -> None:
+        out = self._clean(
+            "               /tmp/jcodetest 3.1k/98k ▱▱▱▱ 3% used local-inkling Inkling 2 Mini"
+        )
+        assert [c for c in out if c.cleaned] == []
+
+    def test_activity_dropped(self) -> None:
+        out = self._clean("⠦ waiting for response… 41s · ↑0 ↓0 · https")
+        assert [c for c in out if c.cleaned] == []
+
+    def test_user_line_marked(self) -> None:
+        out = self._clean(" 1› Reply with exactly: OK")
+        assert out[0].cleaned == "User: Reply with exactly: OK"
+
+    def test_idle_prompt_dropped(self) -> None:
+        out = self._clean("2>")
+        assert [c for c in out if c.cleaned] == []
+
+    def test_content_kept(self) -> None:
+        out = self._clean("TUI_TEST_OK")
+        assert out[0].cleaned == "TUI_TEST_OK"
+
+
+class TestValidation:
+    def test_jcode_is_valid_agent(self) -> None:
+        from gg_core.core.validation import normalize_agent, validate_agent
+
+        assert validate_agent("jcode") == "jcode"
+        assert normalize_agent("jcode") == "jcode"
+
+    def test_window_inference(self) -> None:
+        from gg_core.core.validation import match_agent_in_window
+
+        assert match_agent_in_window("jcode") == "jcode"

@@ -104,6 +104,25 @@ class TestCmdLogs:
         with pytest.raises(ValidationError):
             cmd_logs("proj", since="bogus")
 
+    def test_agent_defaults_to_session_agent(self) -> None:
+        """Without -a the cleaner must follow the session's recorded agent."""
+        pane = _mock_pane([["line1"]])
+        with (
+            patch("gg_core.cli.run.get_pane", return_value=pane),
+            patch("gg_core.cli.run.resolve_agent", return_value="jcode") as resolve,
+        ):
+            assert cmd_logs("proj", lines=5) == 0
+        resolve.assert_called_once_with("proj")
+
+    def test_explicit_agent_skips_resolution(self) -> None:
+        pane = _mock_pane([["line1"]])
+        with (
+            patch("gg_core.cli.run.get_pane", return_value=pane),
+            patch("gg_core.cli.run.resolve_agent") as resolve,
+        ):
+            assert cmd_logs("proj", lines=5, agent="generic") == 0
+        resolve.assert_not_called()
+
     def test_ts_prefixes_lines(self, capsys: pytest.CaptureFixture[str]) -> None:
         pane = _mock_pane([["line1"]])
         with patch("gg_core.cli.run.get_pane", return_value=pane):
