@@ -58,6 +58,22 @@ def create_parser() -> argparse.ArgumentParser:
     )
     stop_parser.add_argument("project", help="Project name")
 
+    # agent command
+    agent_parser = subparsers.add_parser(
+        "agent",
+        help="Show or set a project's remembered agent (no session start)",
+    )
+    agent_parser.add_argument("project", help="Project name")
+    agent_parser.add_argument(
+        "agent",
+        nargs="?",
+        default=None,
+        help=(
+            "Agent to remember for this project (used by start/connect when "
+            "no agent argument is given; e.g. jcode, omp, dsh, kimi)"
+        ),
+    )
+
     # restart command
     restart_parser = subparsers.add_parser(
         "restart",

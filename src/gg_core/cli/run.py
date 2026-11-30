@@ -46,11 +46,13 @@ from ..core.hosts import (
 from ..core.jcode import jcode_home
 from ..core.session import (
     RESTART_WAIT_TIMEOUT,
+    agent_preference,
     list_sessions,
     prepare_restart,
     resolve_agent,
     resolve_project_agent,
     send_command,
+    set_agent_preference,
     start_session,
     stop_session,
 )
@@ -93,6 +95,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             args.project, args.agent, model=args.model, yolo=args.yolo, auto=args.auto
         ),
         "stop": lambda: cmd_stop(args.project),
+        "agent": lambda: cmd_agent(args.project, args.agent),
         "restart": lambda: cmd_restart(
             list(args.projects),
             all_sessions=args.all_sessions,
@@ -191,6 +194,40 @@ def cmd_stop(project: str) -> int:
     print(f"Stopping session '{project}'...")
     stop_session(project)
     print(f"✓ Stopped session '{project}'")
+    return 0
+
+
+def cmd_agent(project: str, agent: str | None = None) -> int:
+    """Show or set the project's remembered agent (without starting it).
+
+    The stored preference is what ``gg start``/``gg connect`` use when no
+    agent argument is given; it outranks ``DEFAULT_AGENT``. Setting it takes
+    effect on the next start (a running session keeps its current agent until
+    it is restarted).
+    """
+    validate_project(project)
+
+    if agent is None:
+        stored = agent_preference(project)
+        live = resolve_agent(project) if get_tmux().has_session(project) else None
+        resolved = resolve_project_agent(project, None)
+        print(f"project:    {project}")
+        print(f"stored:     {stored or '(none)'}")
+        print(f"running:    {live or '(not running)'}")
+        print(f"next start: {resolved}")
+        return 0
+
+    resolved_agent = validate_agent(agent)
+    set_agent_preference(project, resolved_agent)
+    print(f"✓ '{project}' will use {resolved_agent} on the next start")
+    if get_tmux().has_session(project):
+        running = resolve_agent(project)
+        if running != resolved_agent:
+            print(
+                f"  note: it is running with {running}; "
+                f"`gg stop {project} && gg start {project}` to switch",
+                file=sys.stderr,
+            )
     return 0
 
 
