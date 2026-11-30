@@ -558,6 +558,30 @@ def start_session(
         (override_dir / "agent.conf").write_text(
             f"[Service]\nEnvironment=AGENT_CMD={shlex.quote(agent_cmd)}\n"
         )
+        # Other drop-ins may pin AGENT_CMD (e.g. a bubblewrap sandbox). systemd
+        # reads them after agent.conf, so they win: the session then runs a
+        # different command than the agent recorded in the marker.
+        for other in override_dir.glob("*.conf"):
+            if other.name == "agent.conf":
+                continue
+            try:
+                text = other.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if "AGENT_CMD" in text:
+                pinned = next(
+                    (ln.strip() for ln in text.splitlines() if "AGENT_CMD" in ln),
+                    "",
+                )
+                logger.warning(
+                    "drop-in %s pins AGENT_CMD (%s), overriding agent.conf; "
+                    "session '%s' records '%s' but may run what the drop-in "
+                    "pins",
+                    other,
+                    pinned[:160],
+                    project,
+                    agent,
+                )
     except OSError:
         # Fall back to global set-environment on filesystem error (e.g. tests
         # without a real home directory, read-only filesystems).

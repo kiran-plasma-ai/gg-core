@@ -261,6 +261,34 @@ class TestStartSession:
             start_session("p2", "omp")
         assert any("reset-failed" in r.getMessage() for r in caplog.records)
 
+    @patch("gg_core.core.session.get_tmux")
+    @patch("gg_core.core.session.run_cmd")
+    @patch("gg_core.core.session.wait_for")
+    def test_start_warns_when_drop_in_pins_agent_cmd(
+        self, mock_wait_for, mock_run_cmd, mock_get_tmux, tmp_path, monkeypatch, caplog
+    ):
+        """A sandbox drop-in overrides agent.conf; warn instead of lying silently."""
+        import logging
+
+        mock_tmux = MagicMock()
+        mock_tmux.has_session.side_effect = [False, True]
+        mock_get_tmux.return_value = mock_tmux
+        mock_run_cmd.return_value = (True, "", "")
+        mock_wait_for.return_value = True
+
+        monkeypatch.setenv("HOME", str(tmp_path))
+        drop_in = (
+            tmp_path / ".config" / "systemd" / "user" / "gg@p.service.d"
+        )
+        drop_in.mkdir(parents=True)
+        (drop_in / "sandbox.conf").write_text(
+            '[Service]\nEnvironment="AGENT_CMD=/usr/bin/bwrap x /usr/bin/omp -c"\n'
+        )
+
+        with caplog.at_level(logging.WARNING, logger="gg_core.core.session"):
+            start_session("p", "jcode")
+        assert any("pins AGENT_CMD" in r.getMessage() for r in caplog.records)
+
     @patch("gg_core.core.session.dsh_live_tui")
     @patch("gg_core.core.session.get_tmux")
     def test_start_dsh_refuses_live_tui(self, mock_get_tmux, mock_live_tui):
