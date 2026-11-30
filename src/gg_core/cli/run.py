@@ -43,6 +43,7 @@ from ..core.hosts import (
     ensure_hosts_config,
     load_hosts,
 )
+from ..core.jcode import jcode_home
 from ..core.session import (
     RESTART_WAIT_TIMEOUT,
     list_sessions,
@@ -1189,16 +1190,18 @@ def cmd_doctor(fix: bool = False) -> int:
         print(f"✗ gg-core module: import failed ({e})")
         issues.append(f"gg-core import failed: {e}")
 
-    # 6. Check the default agent's config
-    config_path = (
-        Path.home() / ".omp" / "agent" / "config.yml"
-        if DEFAULT_AGENT == "omp"
-        else Path.home() / ".kimi-code" / "config.toml"
-    )
-    if config_path.exists():
-        print(f"✓ {DEFAULT_AGENT} config: {config_path}")
-    else:
-        print(f"- {DEFAULT_AGENT} config: not found ({config_path})")
+    # 6. Check the default agent's config (only agents with a known file)
+    config_paths: dict[str, Path] = {
+        "omp": Path.home() / ".omp" / "agent" / "config.yml",
+        "jcode": jcode_home() / "config.toml",
+        "kimi": Path.home() / ".kimi-code" / "config.toml",
+    }
+    config_path = config_paths.get(DEFAULT_AGENT)
+    if config_path is not None:
+        if config_path.exists():
+            print(f"✓ {DEFAULT_AGENT} config: {config_path}")
+        else:
+            print(f"- {DEFAULT_AGENT} config: not found ({config_path})")
 
     # Summary
     print("=" * 50)

@@ -35,7 +35,7 @@ def create_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Agent to use (default: the project's last-used agent, then "
-            "$GG_DEFAULT_AGENT or omp; e.g. dsh, jcode, omp, kimi, coder)"
+            "$GG_DEFAULT_AGENT or jcode; e.g. omp, dsh, kimi, coder)"
         ),
     )
     start_parser.add_argument(
@@ -216,7 +216,7 @@ def create_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Agent to use (default: the project's last-used agent, then "
-            "$GG_DEFAULT_AGENT or omp; e.g. dsh, jcode, omp, kimi, coder)"
+            "$GG_DEFAULT_AGENT or jcode; e.g. omp, dsh, kimi, coder)"
         ),
     )
     connect_parser.add_argument(
