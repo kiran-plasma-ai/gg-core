@@ -51,7 +51,7 @@ gg ps
 gg stop myproject
 ```
 
-**Supported agents:** `dsh`, `omp`, `kimi`, `coder`, `grok`, `minimax`, `gemini`, `opencode`
+**Supported agents:** `omp` (default), `dsh`, `jcode`, `kimi`, `coder`, `grok`, `minimax`, `gemini`, `opencode`
 
 `gg start` / `gg connect` use the project's last-used agent when the agent
 argument is omitted, so a project started with `dsh` keeps resuming dsh after

@@ -230,6 +230,39 @@ class TestExtraction:
         )
         assert jcode.extract_jcode_text(path) == ["TUI_TEST_OK"]
 
+    def test_tool_narration_is_not_the_answer(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        """Assistant prose that precedes a tool call is not the turn's answer."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(
+            jcode_home,
+            project,
+            journal=[
+                {
+                    "meta": {},
+                    "append_messages": [
+                        _blocks(
+                            "m3",
+                            "assistant",
+                            [
+                                {"type": "text", "text": "Let me check the tests."},
+                                {"type": "tool_use", "name": "bash"},
+                            ],
+                        ),
+                        _blocks("m4", "user", [{"type": "tool_result", "text": "fail"}]),
+                        _blocks(
+                            "m5",
+                            "assistant",
+                            [{"type": "text", "text": "Fixed it."}],
+                        ),
+                    ],
+                }
+            ],
+        )
+        assert jcode.extract_jcode_text(path) == ["Fixed it."]
+
     def test_later_turn_wins(self, jcode_home: Path, tmp_path: Path) -> None:
         project = tmp_path / "proj"
         project.mkdir()
@@ -287,6 +320,10 @@ class TestHeaderCache:
         assert jcode.find_jcode_session_path("proj", working_dir=str(project)) == path
 
 
+def _blocks(mid: str, role: str, blocks: list[dict], ts: str = "2026-11-30T06:32:47.062372276Z") -> dict:
+    return {"id": mid, "role": role, "content": blocks, "timestamp": ts}
+
+
 class TestState:
     def _path(self, jcode_home: Path, project: Path, **kwargs) -> Path:
         return _write(jcode_home, project, **kwargs)
@@ -337,6 +374,82 @@ class TestState:
         path = self._path(jcode_home, project)
         assert jcode.detect_jcode_full_state(path) == SessionState.WORKING
 
+    def test_trailing_tool_use_is_working(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        """A build can run for minutes while the last row is assistant/tool_use."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = self._path(
+            jcode_home,
+            project,
+            journal=[
+                {
+                    "meta": {},
+                    "append_messages": [
+                        _blocks(
+                            "m3",
+                            "assistant",
+                            [
+                                {"type": "reasoning", "text": "check"},
+                                {"type": "tool_use", "name": "bash"},
+                            ],
+                        )
+                    ],
+                }
+            ],
+        )
+        assert jcode.detect_jcode_state(path) == AgentState.WORKING
+        assert jcode.detect_jcode_full_state(path) == SessionState.WORKING
+
+    def test_trailing_tool_result_is_working(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = self._path(
+            jcode_home,
+            project,
+            journal=[
+                {
+                    "meta": {},
+                    "append_messages": [
+                        _blocks("m3", "user", [{"type": "tool_result", "text": "ok"}])
+                    ],
+                }
+            ],
+        )
+        assert jcode.detect_jcode_full_state(path) == SessionState.WORKING
+
+    def test_error_statuses_are_failed(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        for status in ("RateLimited", {"RateLimited": {"retry_after": 60}}, {"Error": "boom"}):
+            path = self._path(
+                jcode_home,
+                project,
+                checkpoint=_checkpoint(project, status=status),
+            )
+            assert jcode.detect_jcode_full_state(path) == SessionState.FAILED
+            assert jcode.detect_jcode_state(path) == AgentState.IDLE
+
+    def test_compacted_status_uses_messages(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = self._path(
+            jcode_home,
+            project,
+            checkpoint=_checkpoint(project, status="Compacted"),
+            journal=[
+                {"meta": {}, "append_messages": [_message("m3", "assistant", "done")]}
+            ],
+        )
+        assert jcode.detect_jcode_full_state(path) == SessionState.IDLE
+
     def test_closed_client_is_not_working(
         self, jcode_home: Path, tmp_path: Path
     ) -> None:
@@ -358,6 +471,60 @@ class TestState:
             jcode_home, project, checkpoint=_checkpoint(project, messages=[])
         )
         assert jcode.detect_jcode_state(path) == AgentState.UNKNOWN
+
+
+class TestMessageCache:
+    def test_journal_append_invalidates_body_cache(
+        self, jcode_home: Path, tmp_path: Path
+    ) -> None:
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(jcode_home, project)
+        assert len(jcode.read_jcode_messages(path)) == 2
+        journal = jcode_home / "sessions" / f"{path.stem}.journal.jsonl"
+        journal.write_text(
+            json.dumps(
+                {"meta": {}, "append_messages": [_message("m9", "assistant", "x")]}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        assert len(jcode.read_jcode_messages(path)) == 3
+
+
+class TestStatusDispatch:
+    def test_project_transcript_prefers_jcode(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gg_core.core import status
+
+        session = tmp_path / "session.json"
+        session.write_text("{}", encoding="utf-8")
+        monkeypatch.setattr(status, "resolve_agent", lambda project: "jcode")
+        monkeypatch.setattr(
+            status, "find_jcode_session_path", lambda project: session
+        )
+        assert status._project_transcript("proj") == ("jcode", session)
+
+    def test_detect_full_state_uses_jcode_reader(
+        self, jcode_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gg_core.core import status
+
+        project = tmp_path / "proj"
+        project.mkdir()
+        path = _write(
+            jcode_home,
+            project,
+            journal=[
+                {"meta": {}, "append_messages": [_message("m3", "assistant", "done")]}
+            ],
+        )
+        monkeypatch.setattr(status, "resolve_agent", lambda project: "jcode")
+        monkeypatch.setattr(
+            status, "find_jcode_session_path", lambda project: path
+        )
+        assert status.detect_full_state("proj") == SessionState.IDLE
 
 
 class TestSessionIntegration:
@@ -456,6 +623,30 @@ class TestCleaning:
     def test_idle_prompt_dropped(self) -> None:
         out = self._clean("2>")
         assert [c for c in out if c.cleaned] == []
+
+    def test_live_typed_prompt_is_not_user_message(self) -> None:
+        """Typing at the live prompt must never surface as a submitted message."""
+        from gg_core.cleaning import LineType
+
+        out = self._clean("2> half typed message                                    󰖟")
+        assert [c for c in out if c.cleaned] == []
+        assert all(c.line_type != LineType.CONTENT for c in out)
+
+    def test_typing_region_blanks_wrapped_rows(self) -> None:
+        out = self._clean(
+            " 1› submitted question",
+            "2> a long message that wraps",
+            "   onto a continuation row",
+        )
+        assert out[0].cleaned == "User: submitted question"
+        assert [c.cleaned for c in out[1:] if c.cleaned] == []
+
+    def test_answer_after_submitted_prompt_stays_visible(self) -> None:
+        out = self._clean(" 1› Reply with exactly: E2E_OK", "", "E2E_OK")
+        assert [c.cleaned for c in out if c.cleaned] == [
+            "User: Reply with exactly: E2E_OK",
+            "E2E_OK",
+        ]
 
     def test_content_kept(self) -> None:
         out = self._clean("TUI_TEST_OK")

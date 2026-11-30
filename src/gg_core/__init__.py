@@ -74,6 +74,7 @@ from .core import (
     is_working,
     is_working_from_lines,
     latest_dsh_session_id,
+    latest_jcode_session_id,
     list_sessions,
     live_tui,
     load_hosts,
@@ -81,6 +82,7 @@ from .core import (
     normalize_agent,
     prepare_restart,
     project_key,
+    read_jcode_messages,
     read_omp_entries,
     read_wire_events,
     recorded_agent,
@@ -145,6 +147,7 @@ __all__ = [
     # dsh sessions
     "candidate_sessions",
     "latest_dsh_session_id",
+    "latest_jcode_session_id",
     "live_tui",
     "project_key",
     "detect_dsh_full_state",
@@ -188,6 +191,7 @@ __all__ = [
     "is_jcode_session",
     # omp session transcript
     "find_omp_session_path",
+    "read_jcode_messages",
     "read_omp_entries",
     "extract_omp_text",
     "detect_omp_state",

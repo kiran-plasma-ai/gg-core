@@ -14,20 +14,31 @@ The ``.json`` file is a checkpoint (id, ``working_dir``, ``status``,
 latest assistant reply in the journal until the next checkpoint, so the
 readers here merge checkpoint + journal (deduped by message id).
 
-Message shape (both files)::
+Message shape (both files; verified against jcode 1.1.8 journals)::
 
     {"id": ..., "role": "user"|"assistant",
-     "content": [{"type": "text"|"reasoning", "text": ...}, ...],
-     "timestamp": ..., "display_role": "system" (injected reminders only)}
+     "content": [{"type": "text"|"reasoning"|"tool_use"|"tool_result",
+                  ...}, ...],
+     "timestamp": ..., "display_role": "system" (injected rows only)}
 
-State heuristics: the last conversational message wins — an assistant
-message means the turn finished (idle), a user message means the agent has
-not answered yet (working). ``status`` is ``"Active"``, ``"Closed"`` or a
-dict such as ``{"Crashed": {"message": ...}}``.
+A turn is persisted as alternating messages: ``assistant`` rows carrying
+``reasoning`` + ``tool_use``, then ``user`` rows carrying ``tool_result``,
+until the final ``assistant`` row with ``text`` (+``reasoning``). So a
+trailing assistant message is only "idle" when it does NOT request a tool;
+an assistant ``tool_use`` row means the turn continues (a build can run for
+minutes).
 
-Note: the journal is batch-flushed (observed up to ~1 min after a turn), so
-live WORKING/IDLE detection for jcode uses the tmux pane; the transcript is
-authoritative for response text and for ``gg ps`` evidence.
+``status`` is a unit string or a single-key dict: ``"Active"``,
+``"Closed"``, ``{"Crashed": {"message": ...}}``, plus ``"Compacted"``,
+``{"RateLimited": ...}`` and ``{"Error": ...}`` in the 1.1.8 enum.
+Terminal statuses are ``Crashed``/``Error``/``RateLimited`` (failed) and
+``Closed`` (idle); ``Active``/``Compacted`` fall back to message state.
+
+Note: the journal appends per message (~50 ms apart); only the final
+assistant reply can lag (observed ~1 min until the next persistence
+checkpoint). Live WORKING/IDLE detection therefore uses the tmux pane for
+``gg ps``-style polling; the transcript is authoritative for response text
+and for ``gg ps`` evidence once the turn is persisted.
 """
 
 from __future__ import annotations
@@ -89,7 +100,7 @@ def read_jcode_checkpoint(session_path: Path) -> dict | None:
     """Read a jcode session checkpoint (``.json``), or None when unreadable."""
     try:
         data = json.loads(session_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
         logger.debug(f"Unreadable jcode session {session_path}: {e}")
         return None
     return data if isinstance(data, dict) else None
@@ -118,9 +129,26 @@ def read_jcode_journal(session_path: Path) -> list[dict]:
                     appended = entry.get("append_messages") or []
                     if isinstance(appended, list):
                         messages.extend(m for m in appended if isinstance(m, dict))
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return []
     return messages
+
+
+#: Parsed conversation per (path, checkpoint stat, journal stat). Bots poll
+#: ``get_latest_response``/``detect_full_state`` every ~2 s and the journal
+#: grows with the conversation (real sample: 50 messages / 98 KB after
+#: ~18 min, including tool results), so re-parsing it per poll is wasteful.
+_MESSAGES_CACHE: dict[tuple[str, int, int, int, int], list[dict]] = {}
+_MESSAGES_CACHE_MAX = 256
+
+
+def _stat_pair(path: Path) -> tuple[int, int]:
+    """Return (mtime_ns, size) for a file, or (0, 0) when missing."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return 0, 0
+    return stat.st_mtime_ns, stat.st_size
 
 
 def read_jcode_messages(session_path: Path) -> list[dict]:
@@ -128,7 +156,16 @@ def read_jcode_messages(session_path: Path) -> list[dict]:
 
     Messages are deduplicated by id, preserving order: the checkpoint first,
     then journal-appended messages. Entries without an id are kept as-is.
+    Results are cached against both files' stat (mtime_ns + size), so an
+    appended journal or rewritten checkpoint invalidates the cache.
     """
+    ckpt_key = _stat_pair(session_path)
+    journal_key = _stat_pair(_journal_path(session_path))
+    key = (str(session_path), *ckpt_key, *journal_key)
+    cached = _MESSAGES_CACHE.get(key)
+    if cached is not None:
+        return cached
+
     checkpoint = read_jcode_checkpoint(session_path) or {}
     base = checkpoint.get("messages") or []
     merged: list[dict] = [m for m in base if isinstance(m, dict)]
@@ -140,6 +177,10 @@ def read_jcode_messages(session_path: Path) -> list[dict]:
         merged.append(message)
         if mid:
             seen.add(mid)
+
+    if len(_MESSAGES_CACHE) >= _MESSAGES_CACHE_MAX:
+        _MESSAGES_CACHE.clear()
+    _MESSAGES_CACHE[key] = merged
     return merged
 
 
@@ -246,9 +287,31 @@ def _text_blocks(message: dict) -> list[str]:
     ]
 
 
+#: display_role values that mark injected, non-conversational rows. jcode
+#: emits user-visible prompts without a display_role and system reminders
+#: with "system"; background/file activity rows are telemetry-ish and must
+#: not flip the turn state to WORKING.
+_INJECTED_DISPLAY_ROLES = frozenset({"system", "background_task", "file_activity"})
+
+
 def _is_system_injection(message: dict) -> bool:
-    """Return True for display-only injected messages (reminders, context)."""
-    return message.get("display_role") == "system"
+    """Return True for display-only injected messages (reminders, activity)."""
+    return message.get("display_role") in _INJECTED_DISPLAY_ROLES
+
+
+def _wants_tool(message: dict) -> bool:
+    """Return True when an assistant message still requests a tool call.
+
+    The turn continues while a ``tool_use`` block is the last conversational
+    entry; the following ``tool_result`` arrives as a user-role message.
+    """
+    blocks = message.get("content")
+    if not isinstance(blocks, list):
+        return False
+    return any(
+        isinstance(block, dict) and block.get("type") == "tool_use"
+        for block in blocks
+    )
 
 
 def conversational_messages(messages: list[dict]) -> list[dict]:
@@ -272,23 +335,40 @@ def extract_jcode_text(session_path: Path) -> list[str]:
         if message.get("role") != "assistant":
             continue
         text = _text_blocks(message)
-        if text:
+        # Narration that precedes a tool call is not the turn's answer.
+        if text and not _wants_tool(message):
             latest = text
     return latest
 
 
-def _crashed(status: object) -> bool:
-    """Return True when a session status marks a crashed process."""
-    return isinstance(status, dict) and "Crashed" in status
+def status_variant(status: object) -> str | None:
+    """Return the jcode status variant name (``"Active"``, ``"Crashed"``…).
 
-
-def _closed(status: object) -> bool:
-    """Return True when the client exited (``status: "Closed"``).
-
-    A closed client is not working even if it exited mid-turn and the last
-    conversational message is a user message.
+    jcode serialises unit variants as strings and struct variants as
+    single-key dicts (``{"Crashed": {"message": ...}}``).
     """
-    return isinstance(status, str) and status.strip().lower() == "closed"
+    if isinstance(status, str):
+        return status.strip() or None
+    if isinstance(status, dict) and len(status) == 1:
+        key = next(iter(status))
+        return str(key) if isinstance(key, str) else None
+    return None
+
+
+#: Terminal statuses that are not "working" and need no message heuristic.
+#: ``failed`` maps to SessionState.FAILED; ``idle`` to SessionState.IDLE.
+_TERMINAL_STATUSES: dict[str, str] = {
+    "Crashed": "failed",
+    "Error": "failed",
+    "RateLimited": "failed",
+    "Closed": "idle",
+}
+
+
+def _terminal(status: object) -> str | None:
+    """Return 'failed'/'idle' for a terminal jcode status, else None."""
+    variant = status_variant(status)
+    return _TERMINAL_STATUSES.get(variant) if variant else None
 
 
 def detect_jcode_state(session_path: Path) -> AgentState:
@@ -299,14 +379,13 @@ def detect_jcode_state(session_path: Path) -> AgentState:
     A crashed session is not working.
     """
     checkpoint = read_jcode_checkpoint(session_path) or {}
-    status = checkpoint.get("status")
-    if _crashed(status) or _closed(status):
+    if _terminal(checkpoint.get("status")) is not None:
         return AgentState.IDLE
     messages = conversational_messages(read_jcode_messages(session_path))
     for message in reversed(messages):
         role = message.get("role")
         if role == "assistant":
-            return AgentState.IDLE
+            return AgentState.WORKING if _wants_tool(message) else AgentState.IDLE
         if role == "user":
             return AgentState.WORKING
     return AgentState.UNKNOWN
@@ -319,16 +398,16 @@ def detect_jcode_full_state(session_path: Path) -> SessionState:
     approvals are not readable, so this never reports ``awaiting_input``.
     """
     checkpoint = read_jcode_checkpoint(session_path) or {}
-    status = checkpoint.get("status")
-    if _crashed(status):
+    terminal = _terminal(checkpoint.get("status"))
+    if terminal == "failed":
         return SessionState.FAILED
-    if _closed(status):
+    if terminal == "idle":
         return SessionState.IDLE
     messages = conversational_messages(read_jcode_messages(session_path))
     for message in reversed(messages):
         role = message.get("role")
         if role == "assistant":
-            return SessionState.IDLE
+            return SessionState.WORKING if _wants_tool(message) else SessionState.IDLE
         if role == "user":
             return SessionState.WORKING
     return SessionState.UNKNOWN

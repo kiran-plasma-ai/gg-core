@@ -79,6 +79,7 @@ class AgentHandler:
     # Subclasses should override these
     SPINNER_CHARS: str = ""
     PROMPT_MARKERS: tuple[str, ...] = ()
+    TYPING_PATTERNS: tuple[re.Pattern[str], ...] = ()
     STATUS_PATTERNS: tuple[re.Pattern[str], ...] = ()
     ACTIVITY_PATTERNS: tuple[re.Pattern[str], ...] = ()
     _spinner_table: dict[int, int | None] | None = None
@@ -89,6 +90,21 @@ class AgentHandler:
             cls._spinner_table = {ord(c): None for c in cls.SPINNER_CHARS}
         else:
             cls._spinner_table = None
+
+    def is_typing_line(self, ansi_stripped: str) -> bool:
+        """Return True when a raw line is the live prompt being typed into.
+
+        Default: a configured PROMPT_MARKER prefix. Agents whose live prompt
+        is not a static prefix (jcode renders ``N>``) override TYPING_PATTERNS
+        or this method.
+        """
+        lstrip_line = ansi_stripped.lstrip()
+        if "✨" in ansi_stripped:
+            return False
+        for pattern in self.TYPING_PATTERNS:
+            if pattern.match(lstrip_line):
+                return True
+        return any(lstrip_line.startswith(marker) for marker in self.PROMPT_MARKERS)
 
     def _strip_spinners(self, line: str) -> str:
         """Remove spinner characters using a pre-built translation table."""
@@ -496,18 +512,37 @@ class JcodeHandler(AgentHandler):
     )
 
     _GUTTER_RE = re.compile(r"\s*[│┃]\s*$")
-    _USER_LINE_RE = re.compile(r"^\s*(\d+)[›>]\s+(.*)$")
-    # The idle prompt row carries a trailing status icon (private-use glyphs):
-    # "2>                                    󰖟"
-    _IDLE_PROMPT_RE = re.compile(
-        r"^\s*\d+[›>]\s*(?:[\ue000-\uf8ff\U000f0000-\U000ffffd]\s*)*$"
+    # Submitted history line: "1› reply …" (U+203A).
+    _USER_LINE_RE = re.compile(r"^\s*(\d+)›\s+(.*)$")
+    # Live prompt row: "2> …" (ASCII '>'), possibly with a trailing status
+    # icon (private-use glyphs). Typed text continues on following rows.
+    _LIVE_PROMPT_RE = re.compile(
+        r"^\s*\d+>\s*(?P<rest>.*?)\s*$"
     )
+    _ICON_RE = re.compile(r"[\ue000-\uf8ff\U000f0000-\U000ffffd]")
+
+    def is_typing_line(self, ansi_stripped: str) -> bool:
+        """Return True only when the live prompt actually has typed text.
+
+        An empty prompt (``2>`` plus its status icon) is idle, not typing;
+        opening a typing region there would blank unrelated capture rows.
+        """
+        match = self._LIVE_PROMPT_RE.match(ansi_stripped)
+        if not match:
+            return False
+        rest = self._ICON_RE.sub("", match.group("rest")).strip()
+        return bool(rest)
 
     def filter_line(self, line: str, line_type: LineType) -> tuple[str, LineType]:
         """Strip the right-hand column border and normalize prompt lines."""
         line = self._GUTTER_RE.sub("", line)
 
-        if self._IDLE_PROMPT_RE.match(line):
+        if self._LIVE_PROMPT_RE.match(line):
+            # Live prompt: never a submitted message. Typed text is blanked
+            # (the typing region handles wrapped rows); an empty prompt is
+            # just chrome.
+            if self.is_typing_line(line):
+                return "", LineType.INPUT_MARKER
             return "", LineType.STATUS_BAR
 
         match = self._USER_LINE_RE.match(line)
@@ -729,11 +764,7 @@ class TmuxCleaner:
         Prompt markers with trailing spaces (e.g. '$ ') are preserved by
         using ``lstrip()`` instead of ``strip()``.
         """
-        lstrip_ansi = ansi_stripped.lstrip()
-        for marker in self._handler.PROMPT_MARKERS:
-            if lstrip_ansi.startswith(marker) and "✨" not in ansi_stripped:
-                return True
-        return False
+        return self._handler.is_typing_line(ansi_stripped)
 
     def get_visible(self, lines: list[str]) -> list[str]:
         """Get visible lines only."""
