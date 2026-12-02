@@ -609,11 +609,14 @@ SEND_WAIT_ANSWER_GRACE = 15.0
 SEND_WAIT_TIMEOUT = 900.0
 #: Seconds between state polls while waiting.
 SEND_WAIT_INTERVAL = 1.0
-#: While the target reports WORKING, check the pane for a provider error this
-#: often. A quota-exhausted agent can retry forever behind a spinner, which the
-#: state model can only call WORKING; without this the sender waits the full
-#: timeout to learn nothing.
-SEND_WAIT_QUOTA_CHECK = 5.0
+#: How often to sample the pane for a provider error. The line is diagnostic
+#: only: providers return 429s a retry can clear, so seeing one while the agent
+#: works must never end the wait early.
+SEND_WAIT_PANE_CHECK = 5.0
+#: A FAILED state must persist this long, with no new output, before the wait
+#: reports failure. A transient error that the agent retries past flips the
+#: state back to WORKING/IDLE well inside this window.
+SEND_WAIT_FAIL_CONFIRM = 5.0
 
 
 def cmd_send(
@@ -695,6 +698,11 @@ def _wait_after_send(
     wait therefore also requires evidence (WORKING observed, or new text), and
     falls back to ``grace`` for turns that act without saying anything.
 
+    A provider error line in the pane is diagnostic only. Quota/429 errors are
+    frequently transient (the agent retries and finishes), so the wait ends
+    only on a settled state: IDLE/AWAITING_INPUT, or FAILED that persists for
+    ``SEND_WAIT_FAIL_CONFIRM`` with no new output. The timeout always bounds it.
+
     Returns 0 when the session settles (idle or awaiting input), 1 on timeout
     or a failed session (still prints whatever answer exists), 3 when the
     session disappeared.
@@ -703,9 +711,10 @@ def _wait_after_send(
     start = time.monotonic()
     deadline = start + max(timeout, 0.0)
     saw_working = False
-    next_quota_check = start + SEND_WAIT_QUOTA_CHECK
+    failed_since: float | None = None
+    pane_error: str | None = None
+    next_pane_check = start
     while True:
-        answer_changed = False
         if get_pane(project) is None:
             print(f"Session not found: {project}", file=sys.stderr)
             return 3
@@ -715,35 +724,55 @@ def _wait_after_send(
             print(f"warning: state detection failed ({e})", file=sys.stderr)
             state = SessionState.UNKNOWN
 
+        now = time.monotonic()
+        if now >= next_pane_check:
+            next_pane_check = now + SEND_WAIT_PANE_CHECK
+            pane_error = _pane_quota_error(project)
+
+        answer_changed = False
         if state == SessionState.WORKING:
             saw_working = True
-            if time.monotonic() >= next_quota_check:
-                next_quota_check = time.monotonic() + SEND_WAIT_QUOTA_CHECK
-                quota = _pane_quota_error(project)
-                if quota:
-                    print(f"{project}: failed")
-                    print(quota)
-                    return 1
-        settled = state in (SessionState.AWAITING_INPUT, SessionState.FAILED)
-        if state == SessionState.IDLE:
+        if state != SessionState.FAILED:
+            failed_since = None
+
+        settled = state == SessionState.AWAITING_INPUT
+        if state == SessionState.FAILED:
+            if failed_since is None:
+                failed_since = now
             answer_changed = _safe_latest_response(project) != baseline
-            if saw_working or answer_changed or time.monotonic() - start >= grace:
+            if answer_changed or now - failed_since >= SEND_WAIT_FAIL_CONFIRM:
                 settled = True
+        elif state == SessionState.IDLE:
+            answer_changed = _safe_latest_response(project) != baseline
+            if saw_working or answer_changed:
+                settled = True
+            elif now - start >= grace:
+                settled = True
+                if pane_error:
+                    # Idle, silent, and the pane shows a provider error: this
+                    # turn did not run. Report it instead of a bare success.
+                    print(f"{project}: failed")
+                    print(pane_error)
+                    return 1
         if settled:
-            if saw_working and not answer_changed:
+            # A failed turn is not going to publish an answer; do not sit
+            # through the transcript grace for it.
+            if state != SessionState.FAILED and saw_working and not answer_changed:
                 _await_answer_change(
                     project,
                     baseline,
                     min(SEND_WAIT_ANSWER_GRACE, max(deadline - time.monotonic(), 0.0)),
                     interval,
                 )
-            return _report_send_outcome(project, state, baseline)
-        if time.monotonic() >= deadline:
+            return _report_send_outcome(project, state, baseline, pane_error)
+        if now >= deadline:
             print(
                 f"Timeout ({timeout:.0f}s) waiting for {project} to finish "
                 f"(last: {state.value})",
                 file=sys.stderr,
             )
+            if pane_error:
+                print(f"provider error seen in the pane: {pane_error}", file=sys.stderr)
             _hint(
                 f"inspect once: gg ps --json && gg logs {project} 40; "
                 f"answer a form with: gg answer {project}; "
@@ -781,7 +810,10 @@ def _await_answer_change(
 
 
 def _report_send_outcome(
-    project: str, state: SessionState, baseline: list[str] | None = None
+    project: str,
+    state: SessionState,
+    baseline: list[str] | None = None,
+    pane_error: str | None = None,
 ) -> int:
     """Print the settled state and the target's answer."""
     print(f"{project}: {state.value}")
@@ -797,9 +829,9 @@ def _report_send_outcome(
         # A failed transcript often carries no answer text, only a provider
         # error in the pane (quota, auth). Report it so the sender does not
         # have to go digging on the first call.
-        quota = _pane_quota_error(project)
-        if quota:
-            print(quota)
+        error = pane_error if pane_error is not None else _pane_quota_error(project)
+        if error:
+            print(error)
     for line in lines:
         print(line)
     return 1 if state == SessionState.FAILED else 0

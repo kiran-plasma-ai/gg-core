@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import importlib
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
 from gg_core import SessionState
 from gg_core._errors import MessageTooLong
+from gg_core.core.extraction import detect_quota_error
 
 run_mod = importlib.import_module("gg_core.cli.run")
 
@@ -54,6 +56,7 @@ def send_ready(monkeypatch):
     monkeypatch.setattr(run_mod, "send_command", lambda _p, _m: None)
     monkeypatch.setattr(run_mod, "get_latest_response", _Answers([], ["answer"]))
     monkeypatch.setattr(run_mod, "get_pane", lambda _p: MagicMock())
+    monkeypatch.setattr(run_mod, "capture_pane", lambda _p, lines=200: [])
 
 
 def test_returns_after_working_then_idle(
@@ -151,21 +154,92 @@ def test_missing_session_returns_three(clock, send_ready, monkeypatch) -> None:
     assert run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=5) == 3
 
 
-def test_provider_error_ends_the_wait_early(
+FIXTURES = Path(__file__).parent / "fixtures"
+#: Real pane from the 2026-12-02 repro: a 429 mid-turn, then the agent retries
+#: and finishes. Detection must see the error; the wait must not act on it.
+QUOTA_PANE = (FIXTURES / "pane_transient_429.txt").read_text(encoding="utf-8")
+
+
+def _pane_with_error(monkeypatch) -> None:
+    pane_lines = QUOTA_PANE.splitlines()
+    monkeypatch.setattr(run_mod, "capture_pane", lambda _p, lines=200: list(pane_lines))
+    # The real detector, so the fixture proves detection still fires.
+    monkeypatch.setattr(run_mod, "detect_quota_error", detect_quota_error)
+
+
+def test_transient_429_does_not_fail_the_wait(
     clock, send_ready, monkeypatch, capsys
 ) -> None:
-    """A quota-exhausted agent spins forever; do not burn the whole timeout."""
-    monkeypatch.setattr(run_mod, "detect_full_state", lambda _p: SessionState.WORKING)
-    monkeypatch.setattr(run_mod, "capture_pane", lambda _p, lines=200: ["limit"])
-    monkeypatch.setattr(
-        run_mod, "detect_quota_error", lambda _lines: "weekly usage limit reached"
+    """Regression: a 429 the agent retries past must not end the wait."""
+    states = iter(
+        [
+            SessionState.WORKING,
+            SessionState.FAILED,
+            SessionState.WORKING,
+            SessionState.IDLE,
+        ]
     )
+    monkeypatch.setattr(run_mod, "detect_full_state", lambda _p: next(states))
+    _pane_with_error(monkeypatch)
+    monkeypatch.setattr(
+        run_mod, "get_latest_response", _Answers([], [], [], [], ["done"])
+    )
+    assert detect_quota_error(QUOTA_PANE.splitlines()) is not None
 
-    assert run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=600) == 1
+    assert run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=300) == 0
+    captured = capsys.readouterr()
+    assert "proj: idle" in captured.out
+    assert "done" in captured.out
+    assert "failed" not in captured.out
+    assert captured.err == ""
+
+
+def test_terminal_error_returns_one_within_the_confirm_window(
+    clock, send_ready, monkeypatch, capsys
+) -> None:
+    states = iter([SessionState.WORKING] + [SessionState.FAILED] * 30)
+    monkeypatch.setattr(run_mod, "detect_full_state", lambda _p: next(states))
+    _pane_with_error(monkeypatch)
+    monkeypatch.setattr(run_mod, "get_latest_response", _Answers([], []))
+
+    assert run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=300) == 1
     out = capsys.readouterr().out
     assert "proj: failed" in out
-    assert "weekly usage limit" in out
-    assert clock.now < 600
+    assert "weekly (7-day) usage limit" in out
+    assert clock.now < run_mod.SEND_WAIT_FAIL_CONFIRM + 5
+
+
+def test_pane_error_while_working_does_not_settle(
+    clock, send_ready, monkeypatch, capsys
+) -> None:
+    states = iter([SessionState.WORKING] * 6 + [SessionState.IDLE])
+    monkeypatch.setattr(run_mod, "detect_full_state", lambda _p: next(states))
+    _pane_with_error(monkeypatch)
+    monkeypatch.setattr(
+        run_mod,
+        "get_latest_response",
+        _Answers([], [], [], [], [], [], ["finished"]),
+    )
+
+    assert run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=300) == 0
+    out = capsys.readouterr().out
+    assert "finished" in out
+    assert "failed" not in out
+
+
+def test_idle_silent_turn_with_provider_error_fails(
+    clock, send_ready, monkeypatch, capsys
+) -> None:
+    """No transcript failure, no output, but the pane shows the error."""
+    monkeypatch.setattr(run_mod, "detect_full_state", lambda _p: SessionState.IDLE)
+    _pane_with_error(monkeypatch)
+    monkeypatch.setattr(run_mod, "get_latest_response", _Answers([], []))
+
+    assert run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=300) == 1
+    out = capsys.readouterr().out
+    assert "proj: failed" in out
+    assert "weekly (7-day) usage limit" in out
+    assert clock.now < run_mod.SEND_WAIT_GRACE + 5
 
 
 def test_without_wait_does_not_poll(send_ready, monkeypatch, capsys) -> None:

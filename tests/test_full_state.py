@@ -236,6 +236,17 @@ class TestOmpFullState:
         path = _write_jsonl([_o_failed(), _o_user(), _o_assistant(entry_id="a2")])
         assert detect_omp_full_state(path) == SessionState.IDLE
 
+    def test_newer_success_overrides_transient_quota_failure(self) -> None:
+        """2026-12-02 repro shape: a 429 turn, then a retry that answered."""
+        error = (
+            '429 {"error":{"type":"exceeded_current_quota_error","message":'
+            '"You\'ve reached your weekly (7-day) usage limit."}}'
+        )
+        path = _write_jsonl(
+            [_o_user(), _o_failed(error), _o_user(), _o_assistant(entry_id="a2")]
+        )
+        assert detect_omp_full_state(path) == SessionState.IDLE
+
     def test_unanswered_ask_is_awaiting_input(self) -> None:
         path = _write_jsonl([_o_user(), _o_ask()])
         assert detect_omp_full_state(path) == SessionState.AWAITING_INPUT

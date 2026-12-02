@@ -1,0 +1,6 @@
+  memory brief pipeamp
+  wc -c
+  memory log
+Error: 429 {"error":{"type":"exceeded_current_quota_error","message":"You've reached your weekly (7-day) usage limit. Your quota will reset when the current 7-day window ends.","type":"exceeded_current_quota_error"}}
+Retrying in 5s (attempt 1/3)
+  compliance check complete: pipeamp logged
