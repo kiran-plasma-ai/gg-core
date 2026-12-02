@@ -132,10 +132,15 @@ def create_parser() -> argparse.ArgumentParser:
         help="Send a command to a session",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
-            "delegation recipe:\n"
-            '  gg send <project> "<brief>" --wait\n'
+            "delegating a task:\n"
+            '  gg send <project> "<brief>"            # returns once delivered\n'
+            '  gg send <project> "<brief>" --wait     # optional: block, then print the answer\n'
             "\n"
-            "  write the brief self-contained, because the target cannot see your\n"
+            "  --wait is optional. Sending is the delegation; waiting is a\n"
+            "  convenience for one-shot callers. A long-running caller can send and\n"
+            "  check in later with: gg ps --json / gg logs <project> 40 / gg wait.\n"
+            "\n"
+            "  Write the brief self-contained, because the target cannot see your\n"
             "  conversation or files:\n"
             "    Task:     one line, imperative\n"
             "    Inputs:   repo/dir, branch, commit, paths\n"
@@ -144,8 +149,7 @@ def create_parser() -> argparse.ArgumentParser:
             "    Do not:   scope limits, files to leave alone, actions needing approval\n"
             "    Report:   what to send back (commit range, ledger row, blockers)\n"
             "\n"
-            "  --wait blocks until the target finishes the turn and prints its answer:\n"
-            "    exit 0 = settled, 1 = timeout or failed, 3 = no such session\n"
+            "  With --wait: exit 0 = settled, 1 = timeout or failed, 3 = no session.\n"
             "\n"
             "  target asks a question -> gg answer <project>   (gg send queues while\n"
             "  a form is up instead of typing into it)\n"
@@ -166,7 +170,7 @@ def create_parser() -> argparse.ArgumentParser:
     send_parser.add_argument(
         "--wait",
         action="store_true",
-        help="Block until the target finishes the turn, then print its answer",
+        help="Optional: block until the target finishes the turn, then print its answer",
     )
     send_parser.add_argument(
         "--wait-timeout",

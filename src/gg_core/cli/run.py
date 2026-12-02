@@ -675,9 +675,9 @@ def cmd_send(
     if wait:
         return _wait_after_send(project, timeout=wait_timeout, baseline=baseline)
     _hint(
-        f"next: gg send {project} '<brief>' --wait "
-        f"(blocks and prints the answer, see gg send --help). or now: "
-        f"gg wait {project} --idle --timeout 900 && gg logs {project} 40"
+        f"delivered. optional: --wait blocks and prints the answer; "
+        f"without it, read later with gg logs {project} 40 "
+        f"(see gg send --help)"
     )
     return 0
 
