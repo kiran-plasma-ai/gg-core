@@ -17,15 +17,11 @@ def isolated(monkeypatch: pytest.MonkeyPatch):
     state = {"stored": "omp", "running": False, "live": "omp"}
 
     monkeypatch.setattr(run_mod, "validate_project", lambda project: None)
+    monkeypatch.setattr(run_mod, "agent_preference", lambda project: state["stored"])
     monkeypatch.setattr(
-        run_mod, "agent_preference", lambda project: state["stored"]
+        run_mod, "resolve_project_agent", lambda project, explicit: "omp"
     )
-    monkeypatch.setattr(
-        run_mod, "resolve_project_agent", lambda project, explicit: "jcode"
-    )
-    monkeypatch.setattr(
-        run_mod, "resolve_agent", lambda project: state["live"]
-    )
+    monkeypatch.setattr(run_mod, "resolve_agent", lambda project: state["live"])
     monkeypatch.setattr(
         run_mod,
         "get_tmux",
@@ -53,7 +49,7 @@ class TestShow:
         out = capsys.readouterr().out
         assert "stored:     omp" in out
         assert "running:    (not running)" in out
-        assert "next start: jcode" in out
+        assert "next start: omp" in out
 
     def test_show_running_agent(
         self, isolated, capsys: pytest.CaptureFixture[str]

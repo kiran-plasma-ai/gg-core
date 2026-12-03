@@ -113,6 +113,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             no_queue=args.no_queue,
             wait=args.wait,
             wait_timeout=args.wait_timeout,
+            reply_to=args.reply_to,
         ),
         "answer": lambda: cmd_answer(args.project, list(args.answers)),
         "logs": lambda: cmd_logs(
@@ -589,6 +590,16 @@ def _safe_full_state(project: str) -> SessionState:
         return SessionState.UNKNOWN
 
 
+def _callback_instruction(caller: str) -> str:
+    """Instruction appended to a delegated message: report back, no polling."""
+    return (
+        f"When done, report back to {caller} with: "
+        f'gg send {caller} --reply "<report: outcome, commit range, blockers>". '
+        f"Do not poll or read the harness for the result; send the report "
+        f"and stop."
+    )
+
+
 def _hint(text: str) -> None:
     """Agent-facing guidance on stderr; interactive shells stay quiet.
 
@@ -626,6 +637,7 @@ def cmd_send(
     no_queue: bool = False,
     wait: bool = False,
     wait_timeout: float = SEND_WAIT_TIMEOUT,
+    reply_to: str | None = None,
 ) -> int:
     """Send a command to a session, without typing into a modal form.
 
@@ -637,10 +649,17 @@ def cmd_send(
     With ``wait``, blocks until the target finishes the turn (idle, or
     awaiting input / failed) and prints the answer, so a delegating session
     does not poll.
+
+    With ``reply_to``, the message carries an explicit instruction to report
+    back to that project (``gg send <caller> --reply "<report>"``) when the
+    turn is done, so the caller does not need to poll after ``gg send``.
     """
     validate_project(project)
     if reply:
         message = f"[Reply] {message}"
+    if reply_to:
+        validate_project(reply_to)
+        message = f"{message}\n\n{_callback_instruction(reply_to)}"
 
     state = _safe_full_state(project)
     if state == SessionState.AWAITING_INPUT:
@@ -674,11 +693,19 @@ def cmd_send(
     print(f"✓ Sent to {project}")
     if wait:
         return _wait_after_send(project, timeout=wait_timeout, baseline=baseline)
-    _hint(
-        f"delivered. optional: --wait blocks and prints the answer; "
-        f"without it, read later with gg logs {project} 40 "
-        f"(see gg send --help)"
-    )
+    if reply_to:
+        _hint(
+            f"delivered. the target will report back to {reply_to} itself "
+            f'(gg send {reply_to} --reply "<report>"); no polling needed. '
+            f"optional: --wait blocks and prints the answer now "
+            f"(see gg send --help)"
+        )
+    else:
+        _hint(
+            f"delivered. optional: --wait blocks and prints the answer; "
+            f"without it, read later with gg logs {project} 40 "
+            f"(see gg send --help)"
+        )
     return 0
 
 

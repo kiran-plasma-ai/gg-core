@@ -286,3 +286,47 @@ class TestSendRefusesOverLimit:
 
         assert calls == ["fine", "new message"]
         assert "queued message dropped" in capsys.readouterr().err
+
+
+class TestReplyTo:
+    """--reply-to makes the target report back to the caller itself."""
+
+    def test_message_carries_callback_instruction(self, queue_env) -> None:
+        with (
+            patch.object(run_mod, "detect_full_state", return_value=SessionState.IDLE),
+            patch.object(run_mod, "send_command") as send_mock,
+        ):
+            assert run_mod.cmd_send("target", "do it", reply_to="caller") == 0
+        message = send_mock.call_args[0][1]
+        assert message.startswith("do it")
+        assert "gg send caller --reply" in message
+        assert "report back" in message
+        assert "Do not poll" in message
+
+    def test_no_callback_without_flag(self, queue_env) -> None:
+        with (
+            patch.object(run_mod, "detect_full_state", return_value=SessionState.IDLE),
+            patch.object(run_mod, "send_command") as send_mock,
+        ):
+            assert run_mod.cmd_send("target", "do it") == 0
+        message = send_mock.call_args[0][1]
+        assert "gg send" not in message
+
+    def test_reply_to_validates_caller(self, queue_env) -> None:
+        from gg_core._errors import ValidationError
+
+        with pytest.raises(ValidationError):
+            run_mod.cmd_send("target", "do it", reply_to="bad name!")
+
+    def test_callback_hint_printed_without_wait(
+        self, queue_env, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        with (
+            patch.object(run_mod, "detect_full_state", return_value=SessionState.IDLE),
+            patch.object(run_mod, "send_command"),
+            patch.dict(__import__("os").environ, {"GG_HINTS": "1"}),
+        ):
+            assert run_mod.cmd_send("target", "do it", reply_to="caller") == 0
+        err = capsys.readouterr().err
+        assert "report back to caller" in err
+        assert "no polling needed" in err

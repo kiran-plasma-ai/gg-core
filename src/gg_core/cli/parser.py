@@ -35,7 +35,7 @@ def create_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Agent to use (default: the project's last-used agent, then "
-            "$GG_DEFAULT_AGENT or jcode; e.g. omp, dsh, kimi, coder)"
+            "$GG_DEFAULT_AGENT or omp; e.g. omp, dsh, kimi, coder)"
         ),
     )
     start_parser.add_argument(
@@ -70,7 +70,7 @@ def create_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Agent to remember for this project (used by start/connect when "
-            "no agent argument is given; e.g. jcode, omp, dsh, kimi)"
+            "no agent argument is given; e.g. omp, jcode, dsh, kimi)"
         ),
     )
 
@@ -140,6 +140,10 @@ def create_parser() -> argparse.ArgumentParser:
             "  convenience for one-shot callers. A long-running caller can send and\n"
             "  check in later with: gg ps --json / gg logs <project> 40 / gg wait.\n"
             "\n"
+            "  --reply-to <caller> makes the target report back itself:\n"
+            '  gg send <caller> --reply "<report>". The caller then does not\n'
+            "  poll at all.\n"
+            "\n"
             "  Write the brief self-contained, because the target cannot see your\n"
             "  conversation or files:\n"
             "    Task:     one line, imperative\n"
@@ -148,6 +152,7 @@ def create_parser() -> argparse.ArgumentParser:
             "    Gates:    tests/lint/audit that must pass, and who runs them\n"
             "    Do not:   scope limits, files to leave alone, actions needing approval\n"
             "    Report:   what to send back (commit range, ledger row, blockers)\n"
+            "    (with --reply-to, Report means: send it to the caller itself)\n"
             "\n"
             "  With --wait: exit 0 = settled, 1 = timeout or failed, 3 = no session.\n"
             "\n"
@@ -171,6 +176,15 @@ def create_parser() -> argparse.ArgumentParser:
         "--wait",
         action="store_true",
         help="Optional: block until the target finishes the turn, then print its answer",
+    )
+    send_parser.add_argument(
+        "--reply-to",
+        metavar="CALLER",
+        default=None,
+        help=(
+            "Append an instruction telling the target to report back to "
+            "CALLER when done, so the caller does not need to poll"
+        ),
     )
     send_parser.add_argument(
         "--wait-timeout",
@@ -278,7 +292,7 @@ def create_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Agent to use (default: the project's last-used agent, then "
-            "$GG_DEFAULT_AGENT or jcode; e.g. omp, dsh, kimi, coder)"
+            "$GG_DEFAULT_AGENT or omp; e.g. omp, dsh, kimi, coder)"
         ),
     )
     connect_parser.add_argument(

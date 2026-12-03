@@ -33,9 +33,9 @@ gg start myproject opencode -m gpt-4
 # Connect (start + attach)
 gg connect myproject
 
-# jcode: resumes the project's newest jcode session automatically
-gg connect myproject jcode
-# ...and after `gg stop`, this remembers jcode and resumes the same project:
+# omp: resumes the project's newest session automatically
+gg connect myproject omp
+# ...and after `gg stop`, this remembers omp and resumes the same project:
 gg connect myproject
 
 # Send a command
@@ -51,7 +51,7 @@ gg ps
 gg stop myproject
 ```
 
-**Supported agents:** `jcode` (default), `omp`, `dsh`, `kimi`, `coder`, `grok`, `minimax`, `gemini`, `opencode`
+**Supported agents:** `omp` (default), `jcode`, `dsh`, `kimi`, `coder`, `grok`, `minimax`, `gemini`, `opencode`
 
 `gg start` / `gg connect` use the project's last-used agent when the agent
 argument is omitted, so a project started with `dsh` keeps resuming dsh after
@@ -83,7 +83,13 @@ Keep it under ~200 lines; if it needs more, the task is probably two tasks.
 ```bash
 gg send target "<brief>"                  # returns as soon as it is delivered
 gg send target "<brief>" --wait           # optional: block, then print the answer
+gg send target "<brief>" --reply-to caller  # the target reports back itself; no polling
 ```
+
+With `--reply-to caller`, the message carries an explicit instruction for the
+target to report back via `gg send caller --reply "<report>"` when the turn is
+done, so the caller does not poll. The `Report:` line in the brief means "send
+it to the caller itself".
 
 `--wait` is **optional**. Sending is the delegation; waiting is a convenience
 for callers that want the answer in the same call. It blocks until the target
@@ -141,15 +147,15 @@ a terminal too).
 
 ### Supported harnesses
 
-`jcode` is the default; pick another with `gg start <project> <agent>` or change the
+`omp` is the default; pick another with `gg start <project> <agent>` or change the
 default for the whole installation with `GG_DEFAULT_AGENT`. Override any launch command
 with `GG_<AGENT>_CMD` (for example `GG_KIMI_CMD`, `GG_CUSTOM_CMD`), using `{project}`
 and `{model}` placeholders where the command needs them.
 
 | agent | harness | upstream |
 |---|---|---|
-| `jcode` (default) | Jcode | [1jehuang/jcode](https://github.com/1jehuang/jcode) |
-| `omp` | oh-my-pi (`omp`) | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) |
+| `omp` (default) | oh-my-pi | [can1357/oh-my-pi](https://github.com/can1357/oh-my-pi) |
+| `jcode` | jcode | [1jehuang/jcode](https://github.com/1jehuang/jcode) |
 | `dsh` | DeepSeek Harness TUI (`dsh-tui`) | [ccch1mneyyy/dsh-TUI](https://github.com/ccch1mneyyy/dsh-TUI) |
 | `kimi` | kimi-code | [whitesmith/kimi-code](https://github.com/whitesmith/kimi-code) |
 | `coder`, `grok`, `minimax` | coder.rs, model variants (`-m kimi` / `grok` / `minimax`) | no public upstream link found |

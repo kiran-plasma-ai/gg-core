@@ -186,10 +186,9 @@ DEFAULT_AGENTS: dict[str, str] = {
 }
 
 # Agent used when none is given on the command line. Set GG_DEFAULT_AGENT to
-# switch the whole installation to a different agent (e.g. GG_DEFAULT_AGENT=omp
-# for the previous oh-my-pi default), or pass an agent explicitly to
-# ``gg start`` / ``gg connect``.
-DEFAULT_AGENT: str = (os.environ.get("GG_DEFAULT_AGENT") or "jcode").strip().lower()
+# switch the whole installation to a different agent (e.g. GG_DEFAULT_AGENT=jcode),
+# or pass an agent explicitly to ``gg start`` / ``gg connect``.
+DEFAULT_AGENT: str = (os.environ.get("GG_DEFAULT_AGENT") or "omp").strip().lower()
 
 # Agents that support model selection (kimi/coder via -m, omp via --model)
 MODEL_CAPABLE_AGENTS: frozenset[str] = frozenset(
