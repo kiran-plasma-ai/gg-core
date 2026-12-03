@@ -87,8 +87,8 @@ gg send target "<brief>" --reply-to caller  # the target reports back itself; no
 ```
 
 With `--reply-to caller`, the message carries an explicit instruction for the
-target to report back via `gg send caller --reply "<report>"` when the turn is
-done, so the caller does not poll. The `Report:` line in the brief means "send
+target to report back (success or failure) via `gg send caller --reply "<report>"` when the
+turn is done, so the caller does not poll. The `Report:` line in the brief means "send
 it to the caller itself".
 
 `--wait` is **optional**. Sending is the delegation; waiting is a convenience
