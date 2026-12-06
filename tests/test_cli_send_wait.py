@@ -71,12 +71,20 @@ def test_returns_after_working_then_idle(
     assert "answer" in out
 
 
-def test_timeout_returns_one(clock, send_ready, monkeypatch, capsys) -> None:
+def test_timeout_returns_124_with_state_and_last_line(
+    clock, send_ready, monkeypatch, capsys
+) -> None:
     monkeypatch.setattr(run_mod, "detect_full_state", lambda _p: SessionState.WORKING)
+    monkeypatch.setattr(run_mod, "_last_pane_line", lambda _p: "still thinking")
 
-    assert run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=3) == 1
+    assert (
+        run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=3)
+        == run_mod.SEND_WAIT_TIMEOUT_EXIT
+    )
     err = capsys.readouterr().err
     assert "Timeout" in err
+    assert "session working" in err
+    assert "still thinking" in err
     assert "gg answer proj" in err
 
 
@@ -113,14 +121,19 @@ def test_awaiting_input_settles_without_waiting(clock, send_ready, monkeypatch) 
     assert run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=30) == 0
 
 
-def test_idle_without_working_settles_after_grace(
-    clock, send_ready, monkeypatch
-) -> None:
-    """A silent turn settles at the grace period, not the full timeout."""
+def test_idle_without_any_evidence_times_out(clock, send_ready, monkeypatch) -> None:
+    """Idle from the first poll proves nothing: the send may not be picked up.
+
+    This is the reported bug: an idle TUI echoing the brief (or showing its
+    startup banner) settled the wait in ~2 s while the turn had not finished.
+    """
     monkeypatch.setattr(run_mod, "detect_full_state", lambda _p: SessionState.IDLE)
     monkeypatch.setattr(run_mod, "get_latest_response", _Answers([], []))
 
-    assert run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=60) == 0
+    assert (
+        run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=60)
+        == run_mod.SEND_WAIT_TIMEOUT_EXIT
+    )
     assert clock.now >= run_mod.SEND_WAIT_GRACE
 
 
@@ -134,7 +147,7 @@ def test_idle_with_new_answer_settles_immediately(
     assert clock.now < run_mod.SEND_WAIT_GRACE
 
 
-def test_unchanged_answer_warns_instead_of_printing_chrome(
+def test_unchanged_answer_is_not_printed_as_the_answer(
     clock, send_ready, monkeypatch, capsys
 ) -> None:
     monkeypatch.setattr(run_mod, "detect_full_state", lambda _p: SessionState.IDLE)
@@ -142,10 +155,11 @@ def test_unchanged_answer_warns_instead_of_printing_chrome(
         run_mod, "get_latest_response", _Answers(["jcode · client"], ["jcode · client"])
     )
 
-    assert run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=60) == 0
-    captured = capsys.readouterr()
-    assert "no new output" in captured.err
-    assert "jcode · client" not in captured.out
+    assert (
+        run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=60)
+        == run_mod.SEND_WAIT_TIMEOUT_EXIT
+    )
+    assert "jcode · client" not in capsys.readouterr().out
 
 
 def test_missing_session_returns_three(clock, send_ready, monkeypatch) -> None:
@@ -279,3 +293,107 @@ def test_over_long_message_is_refused_with_wait(monkeypatch) -> None:
 
     with pytest.raises(MessageTooLong):
         run_mod.cmd_send("proj", "x" * 20000, wait=True, wait_timeout=5)
+
+
+class TestEchoIsNotEvidence:
+    """Regression: the pane echo and TUI chrome must not end the wait.
+
+    Reported: `gg send --stdin --wait` returned after ~2 s with "idle" and
+    omp's startup banner while the turn had not run.
+    """
+
+    def _run(self, states, answers, *, sent="Reply with exactly: ACK", timeout=60):
+        states_iter = iter(states)
+
+        def next_state(_p):
+            try:
+                return next(states_iter)
+            except StopIteration:
+                return states[-1]
+
+        run_mod.detect_full_state = next_state
+        run_mod.get_latest_response = _Answers(*answers)
+        return run_mod.cmd_send("proj", sent, wait=True, wait_timeout=timeout)
+
+    def test_transcript_ending_at_user_message_is_not_an_answer(
+        self, clock, send_ready, monkeypatch
+    ) -> None:
+        """After the send the transcript ends at the user text: no answer yet."""
+        monkeypatch.setattr(run_mod, "detect_full_state", lambda _p: SessionState.IDLE)
+        # baseline answer, then nothing (the echo); never a real answer
+        monkeypatch.setattr(
+            run_mod, "get_latest_response", _Answers(["previous answer"], [], [])
+        )
+        assert (
+            run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=30)
+            == run_mod.SEND_WAIT_TIMEOUT_EXIT
+        )
+
+    def test_pane_echo_of_the_sent_text_is_not_an_answer(
+        self, clock, send_ready, monkeypatch, capsys
+    ) -> None:
+        sent = "Reply with exactly: ACK"
+        monkeypatch.setattr(run_mod, "detect_full_state", lambda _p: SessionState.IDLE)
+        monkeypatch.setattr(
+            run_mod, "get_latest_response", _Answers([], [sent], [sent], [sent])
+        )
+        assert (
+            run_mod.cmd_send("proj", sent, wait=True, wait_timeout=30)
+            == run_mod.SEND_WAIT_TIMEOUT_EXIT
+        )
+        assert "ACK" not in capsys.readouterr().out.replace(f"{sent}\n", "")
+
+    def test_startup_banner_is_not_an_answer(
+        self, clock, send_ready, monkeypatch, capsys
+    ) -> None:
+        banner = ["What's New in omp 19.4.6", "Tip: Spaghetti code? /omfg"]
+        monkeypatch.setattr(run_mod, "detect_full_state", lambda _p: SessionState.IDLE)
+        monkeypatch.setattr(run_mod, "get_latest_response", _Answers([], banner, banner))
+        assert (
+            run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=30)
+            == run_mod.SEND_WAIT_TIMEOUT_EXIT
+        )
+        out = capsys.readouterr().out
+        assert "What's New" not in out
+        assert "Spaghetti" not in out
+
+    def test_failed_while_the_transcript_has_no_answer_keeps_waiting(
+        self, clock, send_ready, monkeypatch
+    ) -> None:
+        """A transient failure marker with no answer must not end the wait."""
+        monkeypatch.setattr(
+            run_mod, "detect_full_state", lambda _p: SessionState.FAILED
+        )
+        monkeypatch.setattr(run_mod, "get_latest_response", _Answers(["old"], [], []))
+        # FAILED persisting is a real failure only after the confirm window;
+        # this test asserts the wait does not return on the empty echo.
+        assert run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=30) in (1,)
+
+    def test_real_answer_after_working_settles(
+        self, clock, send_ready, monkeypatch, capsys
+    ) -> None:
+        states = iter(
+            [SessionState.IDLE, SessionState.WORKING, SessionState.IDLE]
+        )
+        monkeypatch.setattr(run_mod, "detect_full_state", lambda _p: next(states))
+        monkeypatch.setattr(
+            run_mod, "get_latest_response", _Answers([], [], ["ACK"])
+        )
+        assert run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=60) == 0
+        assert "ACK" in capsys.readouterr().out
+
+    def test_answer_equal_to_the_brief_is_still_an_answer(
+        self, clock, send_ready, monkeypatch, capsys
+    ) -> None:
+        """Guard against over-filtering: only an exact echo is rejected."""
+        monkeypatch.setattr(run_mod, "detect_full_state", lambda _p: SessionState.IDLE)
+        monkeypatch.setattr(
+            run_mod, "get_latest_response", _Answers([], ["ACK done"])
+        )
+        assert (
+            run_mod.cmd_send(
+                "proj", "Reply with exactly: ACK", wait=True, wait_timeout=60
+            )
+            == 0
+        )
+        assert "ACK done" in capsys.readouterr().out

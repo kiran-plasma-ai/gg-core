@@ -963,6 +963,9 @@ SEND_WAIT_INTERVAL = 1.0
 #: only: providers return 429s a retry can clear, so seeing one while the agent
 #: works must never end the wait early.
 SEND_WAIT_PANE_CHECK = 5.0
+#: Exit code for a ``--wait`` timeout: no evidence the turn ended (the same
+#: vocabulary ``gg wait --job`` uses, and what timeout(1) uses).
+SEND_WAIT_TIMEOUT_EXIT = 124
 #: A FAILED state must persist this long, with no new output, before the wait
 #: reports failure. A transient error that the agent retries past flips the
 #: state back to WORKING/IDLE well inside this window.
@@ -1056,7 +1059,9 @@ def cmd_send(
     if job_id:
         print(f"job: {job_id}")
     if wait:
-        return _wait_after_send(project, timeout=wait_timeout, baseline=baseline)
+        return _wait_after_send(
+            project, timeout=wait_timeout, baseline=baseline, sent=message
+        )
     if reply_to:
         _hint(
             f"delivered. the target will report back to {reply_to} itself "
@@ -1073,30 +1078,77 @@ def cmd_send(
     return 0
 
 
+#: Pane chrome that is never an answer to a sent message (startup banner,
+#: tip line, key hints). A TUI repaints these while a turn is still running.
+NON_ANSWER_CHROME = re.compile(
+    r"^\s*(?:What's New|Tip:|HINT|Press\s+[←→↑↓]|⇧⇥)", re.IGNORECASE
+)
+
+
+def _normalize(text: str) -> str:
+    """Collapse whitespace so wrapped and joined echoes compare equal."""
+    return " ".join(text.split())
+
+
+def _is_echo(text: str, sent: str) -> bool:
+    """True when ``text`` is the pane echoing the message we just sent.
+
+    Only exact (whitespace-normalized) equality counts: an answer that happens
+    to be a substring of the brief ("Reply with exactly: ACK") must survive.
+    """
+    normalized_sent = _normalize(sent)
+    return bool(normalized_sent) and _normalize(text) == normalized_sent
+
+
+def _new_answer(project: str, baseline: list[str] | None, sent: str) -> list[str]:
+    """Lines the target produced *after* the send, or [] when there is none.
+
+    This is the only evidence that a turn finished:
+    - the transcript ending at the user message yields no text (not an answer),
+    - a fallback pane read can echo the brief verbatim (not an answer),
+    - chrome (banner, tips) is not an answer,
+    - output identical to the pre-send baseline is not new.
+    """
+    lines = _safe_latest_response(project)
+    kept = [
+        line for line in lines if line.strip() and not NON_ANSWER_CHROME.match(line)
+    ]
+    if not kept:
+        return []
+    if _is_echo(" ".join(kept), sent):
+        return []
+    if baseline is not None and lines == baseline:
+        return []
+    return kept
+
+
 def _wait_after_send(
     project: str,
     *,
     timeout: float,
     baseline: list[str] | None = None,
+    sent: str = "",
     interval: float = SEND_WAIT_INTERVAL,
     grace: float = SEND_WAIT_GRACE,
 ) -> int:
     """Wait for a just-sent turn to finish, then print the answer.
 
-    ``baseline`` is the target's output before the send. An idle state alone
-    is not proof the turn ran: a TUI shows idle until the agent picks the
-    message up, and a provider error can leave it idle with no output. The
-    wait therefore also requires evidence (WORKING observed, or new text), and
-    falls back to ``grace`` for turns that act without saying anything.
+    ``baseline`` is the target's output before the send and ``sent`` is the
+    message; both exist to reject non-evidence. An idle state alone is not
+    proof the turn ran: a TUI shows idle until the agent picks the message up,
+    a fallback pane read echoes the brief, and the startup banner is chrome.
+    The wait therefore requires a state transition (WORKING observed) or a
+    genuine new answer (see ``_new_answer``), and settles at ``grace`` only
+    after WORKING was seen (a silent turn that really ran).
 
     A provider error line in the pane is diagnostic only. Quota/429 errors are
     frequently transient (the agent retries and finishes), so the wait ends
     only on a settled state: IDLE/AWAITING_INPUT, or FAILED that persists for
-    ``SEND_WAIT_FAIL_CONFIRM`` with no new output. The timeout always bounds it.
+    ``SEND_WAIT_FAIL_CONFIRM`` without a new answer. The timeout bounds it.
 
-    Returns 0 when the session settles (idle or awaiting input), 1 on timeout
-    or a failed session (still prints whatever answer exists), 3 when the
-    session disappeared.
+    Returns 0 when the session settles (idle or awaiting input), 1 when the
+    turn failed, 124 on timeout (no evidence the turn ended), 3 when the
+    session disappeared. A timeout prints the state and the last pane line.
     """
     baseline = baseline or []
     start = time.monotonic()
@@ -1120,7 +1172,8 @@ def _wait_after_send(
             next_pane_check = now + SEND_WAIT_PANE_CHECK
             pane_error = _pane_quota_error(project)
 
-        answer_changed = False
+        answer = _new_answer(project, baseline, sent)
+        answer_changed = bool(answer)
         if state == SessionState.WORKING:
             saw_working = True
         if state != SessionState.FAILED:
@@ -1130,21 +1183,22 @@ def _wait_after_send(
         if state == SessionState.FAILED:
             if failed_since is None:
                 failed_since = now
-            answer_changed = _safe_latest_response(project) != baseline
+            # FAILED that persists without a new answer is a real failure: a
+            # running turn does not stay FAILED for the confirm window. A new
+            # answer ends it at once (the agent reported its own error).
             if answer_changed or now - failed_since >= SEND_WAIT_FAIL_CONFIRM:
                 settled = True
         elif state == SessionState.IDLE:
-            answer_changed = _safe_latest_response(project) != baseline
             if saw_working or answer_changed:
                 settled = True
-            elif now - start >= grace:
-                settled = True
-                if pane_error:
-                    # Idle, silent, and the pane shows a provider error: this
-                    # turn did not run. Report it instead of a bare success.
-                    print(f"{project}: failed")
-                    print(pane_error)
-                    return 1
+            elif now - start >= grace and pane_error:
+                # Idle with no evidence it ever ran: the message may not have
+                # reached the agent (echo, banner, provider hiccup). Only a
+                # pane error lets us call it failed here; otherwise keep
+                # waiting to the timeout instead of inventing a finish.
+                print(f"{project}: failed")
+                print(pane_error)
+                return 1
         if settled:
             # A failed turn is not going to publish an answer; do not sit
             # through the transcript grace for it.
@@ -1152,24 +1206,27 @@ def _wait_after_send(
                 _await_answer_change(
                     project,
                     baseline,
+                    sent,
                     min(SEND_WAIT_ANSWER_GRACE, max(deadline - time.monotonic(), 0.0)),
                     interval,
                 )
-            return _report_send_outcome(project, state, baseline, pane_error)
+            return _report_send_outcome(project, state, baseline, pane_error, sent)
         if now >= deadline:
+            last_line = _last_pane_line(project) or "(no output)"
             print(
-                f"Timeout ({timeout:.0f}s) waiting for {project} to finish "
-                f"(last: {state.value})",
+                f"Timeout ({timeout:.0f}s) waiting for {project}: session "
+                f"{state.value}, last line: {last_line}",
                 file=sys.stderr,
             )
             if pane_error:
                 print(f"provider error seen in the pane: {pane_error}", file=sys.stderr)
             _hint(
-                f"inspect once: gg ps --json && gg logs {project} 40; "
-                f"answer a form with: gg answer {project}; "
+                f"sending timed out (exit {SEND_WAIT_TIMEOUT_EXIT}) - no evidence "
+                f"the turn ended. Inspect once: gg ps --json && gg logs "
+                f"{project} 40; answer a form with: gg answer {project}; "
                 f"do not re-send (it queues a second copy)"
             )
-            return 1
+            return SEND_WAIT_TIMEOUT_EXIT
         time.sleep(interval)
 
 
@@ -1190,12 +1247,12 @@ def _pane_quota_error(project: str) -> str | None:
 
 
 def _await_answer_change(
-    project: str, baseline: list[str], budget: float, interval: float
+    project: str, baseline: list[str], sent: str, budget: float, interval: float
 ) -> None:
     """Give a batch-flushed transcript time to publish the reply."""
     deadline = time.monotonic() + budget
     while time.monotonic() < deadline:
-        if _safe_latest_response(project) != baseline:
+        if _new_answer(project, baseline, sent):
             return
         time.sleep(interval)
 
@@ -1205,11 +1262,12 @@ def _report_send_outcome(
     state: SessionState,
     baseline: list[str] | None = None,
     pane_error: str | None = None,
+    sent: str = "",
 ) -> int:
     """Print the settled state and the target's answer."""
     print(f"{project}: {state.value}")
-    lines = _safe_latest_response(project)
-    if baseline and lines == baseline:
+    lines = _new_answer(project, baseline, sent)
+    if not lines and baseline:
         print(
             f"warning: no new output from {project}; the turn did not produce "
             f"a message (check gg logs {project} 40)",

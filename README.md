@@ -157,11 +157,15 @@ A timeout means no report arrived, not that the work failed. A target that dies
 hard cannot call back, so the timeout is the signal; there is no supervisor.
 
 `--wait` is **optional**. Sending is the delegation; waiting is a convenience
-for callers that want the answer in the same call. It blocks until the target
-finishes the turn, prints the answer, and exits `0` settled, `1` timeout or
-failed, `3` no such session. It treats idle, awaiting-input and failed as
-settled, but only after evidence the turn ran, so it cannot return before the
-target started.
+for callers that want the answer in the same call. It blocks until the turn
+ends, prints the answer, and exits `0` finished, `1` failed, `3` no such
+session, `124` timeout.
+
+Evidence, not appearance: an idle pane is not a finished turn. The wait needs
+the turn to have run (WORKING observed, or a real answer after the send), and
+it ignores the pane echoing the brief, the startup banner and TUI chrome. On
+timeout it prints the session state and the last pane line, because "no
+evidence the turn ended" is a different fact from "the turn failed".
 
 A long-running sender can skip `--wait` and check in later, or a one-shot
 sender can use the two-step form:
