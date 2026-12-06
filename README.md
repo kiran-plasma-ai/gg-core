@@ -60,19 +60,25 @@ gg stop myproject
 argument is omitted, so a project started with `dsh` keeps resuming dsh after
 a `gg stop`. An explicit agent still overrides it.
 
-### Isolation and other hosts
+### Isolation (`--worktree`) and other hosts
 
-A session runs in `~/<project>`, and that directory is fixed in the systemd
-unit, so one checkout per session means one project name per checkout:
+One checkout per session, first class:
 
 ```bash
-git -C <repo> worktree add ~/<project>-<branch> <branch>   # create or reuse
-gg start <project>-<branch>                                # its own session
+gg start myrepo --worktree feat/x   # session runs in ~/gg-worktrees/myrepo/feat-x-<hash>
+gg ps                              # DIR shows the worktree, --json adds worktree{path,branch}
+gg stop myrepo                     # worktree and its work stay
+gg stop myrepo --remove-worktree   # remove it (refused when dirty unless --force)
 ```
 
-`gg start --worktree <branch>` is not shipped: the session cwd lives in
-`gg@.service`, and changing that needs a unit change. `gg interrupt <project>`
-cancels a running turn and keeps the session (`gg stop` destroys it).
+The worktree is created from the repo (`new branch` if the name is unknown,
+`checkout` if it exists, `detached` for a commit-ish) and reused on the next
+start, so a second session never shares an index. Without `--worktree` a
+session runs in `~/<project>` exactly as before. Naming, branch rules, failure
+modes and the lifecycle are specified in `docs/worktree-isolation.md`.
+
+`gg interrupt <project>` cancels a running turn and keeps the session
+(`gg stop` destroys it).
 
 `send`, `logs`, `wait`, `answer` and `stop` are host-local; `gg ps --all` /
 `gg hosts` are the only cluster-wide commands. Run one over ssh

@@ -271,7 +271,12 @@ def _build_agent_command(
 # =============================================================================
 
 
-def _start_session_darwin(project: str, agent_cmd: str, tmux: Tmux) -> None:
+def _start_session_darwin(
+    project: str,
+    agent_cmd: str,
+    tmux: Tmux,
+    session_dir: Path | None = None,
+) -> None:
     """Start a session directly via tmux (macOS).
 
     Launchd user agents require an active GUI (Aqua) session to bootstrap,
@@ -288,11 +293,12 @@ def _start_session_darwin(project: str, agent_cmd: str, tmux: Tmux) -> None:
 
     home = str(Path.home())
     project_dir = f"{home}/{project}"
+    run_dir = str(session_dir) if session_dir is not None else project_dir
 
     run_cmd(["mkdir", "-p", project_dir], check=True, env=env)
     run_cmd(["tmux", "kill-session", "-t", project], check=False, env=env)
     run_cmd(
-        ["tmux", "new-session", "-d", "-s", project, "-c", project_dir, agent_cmd],
+        ["tmux", "new-session", "-d", "-s", project, "-c", run_dir, agent_cmd],
         timeout=TIMEOUT_SYSTEMD,
         check=True,
         env=env,
@@ -484,6 +490,7 @@ def start_session(
     model: str | None = None,
     yolo: bool = False,
     auto: bool = False,
+    session_dir: Path | None = None,
 ) -> None:
     """Start a new session.
 
@@ -494,6 +501,9 @@ def start_session(
         model: Optional model to use (e.g., "minimax-m27-highspeed")
         yolo: Enable YOLO mode (auto-approval). Deprecated for kimi; use ``auto``.
         auto: Start agent in auto permission mode (kimi-code ``--auto``).
+        session_dir: Working directory for the session (a git worktree). None
+            keeps the historical ``~/<project>``; it is written to the
+            per-service drop-in as ``GG_SESSION_DIR``.
 
     Raises:
         ValidationError: If project or agent is invalid
@@ -501,6 +511,8 @@ def start_session(
         SessionError: If start fails
     """
     validate_project(project)
+    if session_dir is not None and not Path(session_dir).is_dir():
+        raise ValidationError(f"session directory does not exist: {session_dir}")
     agent = resolve_project_agent(project, agent)
 
     tmux = get_tmux()
@@ -531,7 +543,7 @@ def start_session(
 
     # Dispatch to platform-specific session manager
     if _use_launchd():
-        _start_session_darwin(project, agent_cmd, tmux=tmux)
+        _start_session_darwin(project, agent_cmd, tmux=tmux, session_dir=session_dir)
         record_agent(project, agent)
         set_agent_preference(project, agent)
         logger.info(f"Started session '{project}' with {agent} (launchd)")
@@ -575,6 +587,15 @@ def start_session(
         (override_dir / "agent.conf").write_text(
             f"[Service]\nEnvironment=AGENT_CMD={shlex.quote(agent_cmd)}\n"
         )
+        worktree_conf = override_dir / "worktree.conf"
+        if session_dir is not None:
+            worktree_conf.write_text(
+                "[Service]\n"
+                f"Environment=GG_SESSION_DIR={shlex.quote(str(session_dir))}\n"
+            )
+        elif worktree_conf.exists():
+            # A previous --worktree start must not leak into a plain start.
+            worktree_conf.unlink()
         # Other drop-ins may pin AGENT_CMD (e.g. a bubblewrap sandbox).
         # systemd applies drop-ins in lexicographic filename order, so only
         # files sorting after agent.conf win: the session then runs a
@@ -654,6 +675,24 @@ def start_session(
     logger.info(f"Started session '{project}' with {agent}")
 
 
+def session_dir_dropin(project: str) -> Path:
+    """Path of the per-service drop-in that sets ``GG_SESSION_DIR``."""
+    service = SYSTEMD_SERVICE_TEMPLATE.format(project=project)
+    return (
+        Path.home() / ".config" / "systemd" / "user" / f"{service}.d" / "worktree.conf"
+    )
+
+
+def _clear_session_dir_dropin(project: str) -> None:
+    """Remove the worktree drop-in so a plain start uses ``~/<project>``."""
+    try:
+        path = session_dir_dropin(project)
+        if path.exists():
+            path.unlink()
+    except OSError:
+        logger.debug("could not remove worktree drop-in for %s", project)
+
+
 def stop_session(project: str) -> None:
     """Stop a session.
 
@@ -693,6 +732,10 @@ def stop_session(project: str) -> None:
         timeout=TIMEOUT_TMUX,
         check=False,
     )
+
+    # The session's working directory belongs to the session: a later plain
+    # start must not inherit a worktree that this one used.
+    _clear_session_dir_dropin(project)
 
     # Clean up any failed state from the stop
     run_cmd(

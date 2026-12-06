@@ -97,6 +97,13 @@ from .wire import (
     is_kimi_code_session,
     read_wire_events,
 )
+from .worktree import (
+    WorktreeRecord,
+    ensure_worktree,
+    recorded_worktree,
+    remove_worktree,
+    worktree_dirty,
+)
 
 __all__ = [
     # State
@@ -139,6 +146,12 @@ __all__ = [
     # Hosts
     "HostConfig",
     "load_hosts",
+    # Worktrees
+    "WorktreeRecord",
+    "ensure_worktree",
+    "recorded_worktree",
+    "remove_worktree",
+    "worktree_dirty",
     "collect_all_ps",
     # Status / orchestration
     "ProjectStatus",

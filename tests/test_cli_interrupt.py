@@ -9,8 +9,6 @@ from __future__ import annotations
 import importlib
 from unittest.mock import patch
 
-import pytest
-
 from gg_core import SessionState
 
 run_mod = importlib.import_module("gg_core.cli.run")

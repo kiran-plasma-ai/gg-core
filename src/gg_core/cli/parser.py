@@ -30,14 +30,18 @@ def create_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "one checkout per session (delegation isolation):\n"
-            "  gg sessions run in ~/<project>; the directory is fixed in the\n"
-            "  systemd unit, so a worktree is a separate project name:\n"
+            "  gg start <project> --worktree <branch> runs the session in a\n"
+            "  linked worktree of ~/<project> (created if missing, reused if\n"
+            "  present), so a second session never shares an index:\n"
             "\n"
-            "    git -C <repo> worktree add ~/<project>-<branch> <branch>  # or reuse\n"
-            "    gg start <project>-<branch>                              # its own session\n"
+            "    gg start myrepo --worktree feat/x     # ~/gg-worktrees/myrepo/feat-x-<hash>\n"
+            "    gg ps                                 # DIR shows the worktree\n"
+            "    gg stop myrepo                        # worktree and its work stay\n"
+            "    gg stop myrepo --remove-worktree      # remove it (dirty: --force)\n"
             "\n"
-            "  A `gg start --worktree <branch>` flag needs a unit change (the\n"
-            "  session cwd is hardcoded in gg@.service); not shipped yet.\n"
+            "  Without --worktree the session runs in ~/<project> exactly as\n"
+            "  before. Naming, branch rules, failure modes and lifecycle:\n"
+            "  docs/worktree-isolation.md.\n"
             "\n"
             "other hosts: send/logs/wait/answer/stop are host-local. Run them\n"
             "  over ssh (ssh <host> 'gg logs <p> 40'), or delegate with\n"
@@ -62,6 +66,15 @@ def create_parser() -> argparse.ArgumentParser:
     )
     start_parser.add_argument("--yolo", action="store_true", help="Enable YOLO mode")
     start_parser.add_argument(
+        "--worktree",
+        metavar="BRANCH",
+        default=None,
+        help=(
+            "Run the session in a linked git worktree of ~/<project> instead "
+            "of the repo itself (created or reused; see docs/worktree-isolation.md)"
+        ),
+    )
+    start_parser.add_argument(
         "--auto",
         action="store_true",
         help="Start in auto permission mode (kimi --auto / omp --auto-approve)",
@@ -73,6 +86,17 @@ def create_parser() -> argparse.ArgumentParser:
         help="Stop a session",
     )
     stop_parser.add_argument("project", help="Project name")
+    stop_parser.add_argument(
+        "--remove-worktree",
+        action="store_true",
+        help=(
+            "Also remove the session's git worktree (refused when it has "
+            "uncommitted or untracked changes unless --force)"
+        ),
+    )
+    stop_parser.add_argument(
+        "--force", action="store_true", help="Remove a dirty worktree anyway"
+    )
 
     # agent command
     agent_parser = subparsers.add_parser(
@@ -390,6 +414,12 @@ def create_parser() -> argparse.ArgumentParser:
         help="Model to use (e.g., deepseek/deepseek-v4-pro) - omp, jcode, kimi, coder, opencode",
     )
     connect_parser.add_argument("--yolo", action="store_true", help="Enable YOLO mode")
+    connect_parser.add_argument(
+        "--worktree",
+        metavar="BRANCH",
+        default=None,
+        help="Start in a linked git worktree of ~/<project> (created or reused)",
+    )
     connect_parser.add_argument(
         "--auto",
         action="store_true",

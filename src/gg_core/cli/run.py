@@ -65,6 +65,16 @@ from ..core.session import (
 from ..core.status import detect_full_state, get_pending_question
 from ..core.tmux import capture_pane, get_pane, get_tmux, send_keys
 from ..core.validation import validate_agent, validate_project
+from ..core.worktree import (
+    WorktreeRecord,
+    ensure_worktree,
+    recorded_worktree,
+    stale_records,
+    worktree_dirty,
+)
+from ..core.worktree import (
+    remove_worktree as remove_project_worktree,
+)
 from .parser import create_parser
 
 
@@ -98,9 +108,18 @@ def _dispatch(args: argparse.Namespace) -> int:
 
     dispatch_table: dict[str, Callable[[], int]] = {
         "start": lambda: cmd_start(
-            args.project, args.agent, model=args.model, yolo=args.yolo, auto=args.auto
+            args.project,
+            args.agent,
+            model=args.model,
+            yolo=args.yolo,
+            auto=args.auto,
+            worktree=args.worktree,
         ),
-        "stop": lambda: cmd_stop(args.project),
+        "stop": lambda: cmd_stop(
+            args.project,
+            remove_worktree=args.remove_worktree,
+            force=args.force,
+        ),
         "agent": lambda: cmd_agent(args.project, args.agent),
         "restart": lambda: cmd_restart(
             list(args.projects),
@@ -144,7 +163,12 @@ def _dispatch(args: argparse.Namespace) -> int:
         ),
         "attach": lambda: cmd_attach(args.project),
         "connect": lambda: cmd_connect(
-            args.project, args.agent, model=args.model, yolo=args.yolo, auto=args.auto
+            args.project,
+            args.agent,
+            model=args.model,
+            yolo=args.yolo,
+            auto=args.auto,
+            worktree=args.worktree,
         ),
         "doctor": lambda: cmd_doctor(fix=args.fix),
     }
@@ -187,14 +211,24 @@ def _warn_unsupported_agent_flags(
         )
 
 
+def _prepare_worktree(project: str, branch: str | None) -> WorktreeRecord | None:
+    """Create or reuse the project's worktree for a ``--worktree`` start."""
+    if branch is None:
+        return None
+    record = ensure_worktree(project, branch)
+    print(f"worktree: {record.path} (branch {record.branch})")
+    return record
+
+
 def cmd_start(
     project: str,
     agent: str | None,
     model: str | None = None,
     yolo: bool = False,
     auto: bool = False,
+    worktree: str | None = None,
 ) -> int:
-    """Start a new session."""
+    """Start a new session, optionally in a git worktree of the project repo."""
     resolved_agent = resolve_project_agent(project, agent)
     _warn_unsupported_agent_flags(resolved_agent, model, yolo, auto)
     model_str = f" ({model})" if model else ""
@@ -203,17 +237,63 @@ def cmd_start(
         mode_str = " [auto]"
     elif yolo:
         mode_str = " [yolo]"
+    record = _prepare_worktree(project, worktree)
+    session_dir = Path(record.path) if record is not None else None
     print(f"Starting session '{project}' with {resolved_agent}{model_str}{mode_str}...")
-    start_session(project, resolved_agent, model=model, yolo=yolo, auto=auto)
+    start_session(
+        project,
+        resolved_agent,
+        model=model,
+        yolo=yolo,
+        auto=auto,
+        session_dir=session_dir,
+    )
     print(f"✓ Started session '{project}'")
     return 0
 
 
-def cmd_stop(project: str) -> int:
-    """Stop a session."""
-    print(f"Stopping session '{project}'...")
-    stop_session(project)
-    print(f"✓ Stopped session '{project}'")
+def cmd_stop(
+    project: str, *, remove_worktree: bool = False, force: bool = False
+) -> int:
+    """Stop a session; optionally remove its worktree afterwards.
+
+    Without ``--remove-worktree`` the worktree (and the work in it) stays.
+    With it, a dirty worktree is refused *before* the session is stopped, so a
+    refusal never leaves the session down; the worktree is then removed and
+    stale registrations are pruned. The branch is always kept.
+    """
+    validate_project(project)
+    record = recorded_worktree(project)
+    running = get_pane(project) is not None
+
+    if remove_worktree and record is not None and not force and worktree_dirty(record):
+        raise SessionError(
+            f"{record.path} has uncommitted or untracked changes; refusing "
+            f"to remove it (the session was not stopped). Commit/stash "
+            f"them, or pass --force."
+        )
+
+    if running:
+        print(f"Stopping session '{project}'...")
+        stop_session(project)
+        print(f"✓ Stopped session '{project}'")
+    elif not (remove_worktree and record is not None):
+        # Preserve the historical behaviour: stopping what is not running is
+        # an error, unless the only remaining act is worktree cleanup.
+        stop_session(project)
+
+    if record is None:
+        if remove_worktree:
+            print(
+                f"note: {project} has no recorded worktree to remove",
+                file=sys.stderr,
+            )
+        return 0
+    if not remove_worktree:
+        print(f"worktree kept: {record.path} (branch {record.branch})")
+        return 0
+    remove_project_worktree(record, force=force)
+    print(f"✓ Removed worktree {record.path} (branch {record.branch} kept)")
     return 0
 
 
@@ -386,17 +466,19 @@ def _ps_rows(sessions: list[str]) -> list[dict]:
             agent = DEFAULT_AGENT
         state = _safe_full_state(name)
         idle, age, cwd = _session_metadata(name)
-        rows.append(
-            {
-                "project": name,
-                "host": host,
-                "agent": agent,
-                "state": state.value,
-                "idle_seconds": idle,
-                "age_seconds": age,
-                "dir": cwd,
-            }
-        )
+        row: dict[str, object] = {
+            "project": name,
+            "host": host,
+            "agent": agent,
+            "state": state.value,
+            "idle_seconds": idle,
+            "age_seconds": age,
+            "dir": cwd,
+        }
+        record = recorded_worktree(name)
+        if record is not None:
+            row["worktree"] = {"path": record.path, "branch": record.branch}
+        rows.append(row)
     return rows
 
 
@@ -1520,8 +1602,9 @@ def cmd_connect(
     model: str | None = None,
     yolo: bool = False,
     auto: bool = False,
+    worktree: str | None = None,
 ) -> int:
-    """Start and attach to a session."""
+    """Start and attach to a session, optionally in a git worktree."""
     sessions = list_sessions()
 
     if project in sessions:
@@ -1545,10 +1628,19 @@ def cmd_connect(
             mode_str = " [auto]"
         elif yolo:
             mode_str = " [yolo]"
+        record = _prepare_worktree(project, worktree)
+        session_dir = Path(record.path) if record is not None else None
         print(
             f"Starting session '{project}' with {resolved_agent}{model_str}{mode_str}..."
         )
-        start_session(project, resolved_agent, model=model, yolo=yolo, auto=auto)
+        start_session(
+            project,
+            resolved_agent,
+            model=model,
+            yolo=yolo,
+            auto=auto,
+            session_dir=session_dir,
+        )
         print(f"✓ Started session '{project}'")
 
     _attach_to_session(project)
@@ -1913,6 +2005,25 @@ def cmd_doctor(fix: bool = False) -> int:
             print(f"✓ {DEFAULT_AGENT} config: {config_path}")
         else:
             print(f"- {DEFAULT_AGENT} config: not found ({config_path})")
+
+    # 7. Recorded worktrees: report the stale ones (path gone or no longer
+    # registered by git) so they can be pruned deliberately.
+    try:
+        projects = sorted(p.stem for p in (DATA_DIR / "worktrees").glob("*.json"))
+    except OSError:
+        projects = []
+    stale = stale_records(projects) if projects else []
+    if not projects:
+        pass
+    elif not stale:
+        print(f"✓ worktrees: {len(projects)} recorded, all present")
+    else:
+        for project, record, reason in stale:
+            print(f"✗ worktree {project}: {reason} ({record.path})")
+            issues.append(
+                f"stale worktree record for {project} ({reason}); "
+                f"git worktree prune in {record.repo}"
+            )
 
     # Summary
     print("=" * 50)
