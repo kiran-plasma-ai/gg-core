@@ -44,6 +44,10 @@ gg send myproject "fix the bug"
 # View logs
 gg logs myproject
 
+# Search prior sessions / show docs and recent-session pointers (memory library)
+gg logs myproject --recall "auth token rotation"
+gg logs myproject --brief
+
 # Cancel the running turn, keep the session (Escape for omp, C-c for jcode)
 gg interrupt myproject
 
@@ -185,6 +189,15 @@ gg logs target 40                   # the answer, cleaned for the target's agent
 not depend on output volume. Prefer it over polling `gg logs` in a loop, and
 over `--changed`: a fullscreen TUI repaints its spinner continuously, so
 `--changed` returns almost immediately and tells you nothing.
+
+`gg logs <project> --recall "<query>"` searches the project's prior sessions
+through the local [`memory`](https://github.com/kiran-plasma-ai/agent-memory)
+library (imported from `~/memory`, or `$GG_MEMORY_ROOT`/`$MEMORY_ROOT`); only
+sessions whose workspace matches the project (including a recorded worktree)
+are returned. `--brief` appends the project's memory docs/recent-session
+pointers. Both are pull-only and one-shot: they work even when the session is
+stopped (no pane), appear in `--json` under `memory`, and degrade to a warning
+if the memory library is absent; `--follow` cannot be combined with them.
 
 **3. Handle the two exits that are not success.**
 

@@ -49,6 +49,7 @@ from ..core.hosts import (
     load_hosts,
 )
 from ..core.jcode import jcode_home
+from ..core.memory import memory_brief, memory_recall
 from ..core.session import (
     RESTART_WAIT_TIMEOUT,
     agent_preference,
@@ -159,6 +160,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             since=args.since,
             follow=args.follow,
             as_json=args.json,
+            recall=args.recall,
+            brief=args.brief,
         ),
         "interrupt": lambda: cmd_interrupt(
             args.project, key=args.key, timeout=args.timeout
@@ -1468,6 +1471,7 @@ def _logs_json(
     warning: str | None = None,
     *,
     since: str | None = None,
+    memory: dict | None = None,
 ) -> str:
     """Serialize one capture batch as a stable JSON object.
 
@@ -1488,6 +1492,8 @@ def _logs_json(
         payload["since"] = since
     if warning:
         payload["warning"] = warning
+    if memory is not None:
+        payload["memory"] = memory
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -1549,6 +1555,27 @@ def _logs_follow(
         return 0
 
 
+def _print_logs_header(project: str) -> None:
+    print(f"\n{'=' * 60}")
+    print(f"Project: {project}")
+    print(f"{'=' * 60}\n")
+
+
+def _print_memory_sections(memory: dict) -> None:
+    """Print the on-demand memory additions under the pane log."""
+    if "recall" in memory:
+        print(f"\n--- Prior sessions (memory: {memory.get('query', '')}) ---")
+        hits = memory["recall"]
+        if hits:
+            for hit in hits:
+                print(f"{hit['path']}\t{hit['snippet']}")
+        else:
+            print("(no prior-session hits for this project)")
+    if "brief" in memory:
+        print("\n--- Memory brief ---")
+        print(memory.get("brief") or "(empty)")
+
+
 def cmd_logs(
     project: str,
     lines: int = LOGS_DEFAULT_LINES,
@@ -1558,6 +1585,8 @@ def cmd_logs(
     since: str | None = None,
     follow: bool = False,
     as_json: bool = False,
+    recall: str | None = None,
+    brief: bool = False,
 ) -> int:
     """Show session logs using direct tmux capture.
 
@@ -1571,7 +1600,39 @@ def cmd_logs(
         since: Only capture output newer than this (e.g. ``5m``, ``2h``)
         follow: Stream new output until Ctrl-C
         as_json: Emit one JSON object per capture batch instead of text
+        recall: Query the memory CLI for prior sessions of this project
+        brief: Append ``memory brief <project>`` pointers
     """
+    validate_project(project)
+    if follow and (recall is not None or brief):
+        print(
+            "--recall/--brief are one-shot and cannot be combined with --follow",
+            file=sys.stderr,
+        )
+        return 2
+
+    memory: dict | None = None
+    memory_warnings: list[str] = []
+    if recall is not None or brief:
+        memory = {}
+        if recall is not None:
+            hits, mem_warning = memory_recall(project, recall)
+            memory["query"] = recall
+            memory["recall"] = [
+                {"path": hit.path, "snippet": hit.snippet} for hit in hits
+            ]
+            if mem_warning:
+                memory_warnings.append(mem_warning)
+        if brief:
+            text, mem_warning = memory_brief(project)
+            memory["brief"] = text
+            if mem_warning:
+                memory_warnings.append(mem_warning)
+        if memory_warnings:
+            memory["warnings"] = memory_warnings
+        for mem_warning in memory_warnings:
+            print(f"warning: {mem_warning}", file=sys.stderr)
+
     if agent is None:
         agent = resolve_agent(project)
 
@@ -1580,11 +1641,23 @@ def cmd_logs(
     pane = get_pane(project)
 
     if not pane:
+        if memory is None:
+            if as_json:
+                print(json.dumps({"project": project, "error": "session not found"}))
+            else:
+                print(f"Session not found: {project}", file=sys.stderr)
+            return 3
+
+        # A stopped session has no pane, but its native transcript is exactly
+        # what --recall/--brief are for. Report memory even without a pane.
         if as_json:
-            print(json.dumps({"project": project, "error": "session not found"}))
+            print(_logs_json(project, [], ts, raw, memory=memory))
         else:
-            print(f"Session not found: {project}", file=sys.stderr)
-        return 3
+            _print_logs_header(project)
+            _print_memory_sections(memory)
+            print(f"\n{'=' * 60}\n")
+        has_output = bool(memory.get("recall")) or bool(memory.get("brief"))
+        return 1 if memory_warnings and not has_output else 0
 
     def capture() -> list[str]:
         try:
@@ -1611,12 +1684,19 @@ def cmd_logs(
         if since is not None:
             warning = _since_empty_warning(pane, _since_seconds(since))
         if as_json:
-            print(_logs_json(project, [], ts, raw, warning=warning, since=since))
+            print(
+                _logs_json(
+                    project, [], ts, raw, warning=warning, since=since, memory=memory
+                )
+            )
         else:
             if warning:
                 print(f"warning: {warning}", file=sys.stderr)
             age = f" in the last {since}" if since else ""
             print(f"No output for {project}{age}")
+            if memory is not None:
+                _print_memory_sections(memory)
+                print(f"\n{'=' * 60}\n")
         return 0
 
     visible = _visible_lines(lines_data, agent, raw)
@@ -1634,18 +1714,23 @@ def cmd_logs(
             f"here is not evidence that it is newer than {since}."
         )
     if as_json:
-        print(_logs_json(project, visible, ts, raw, warning=warning, since=since))
+        print(
+            _logs_json(
+                project, visible, ts, raw, warning=warning, since=since, memory=memory
+            )
+        )
         return 0
     if warning:
         print(f"warning: {warning}", file=sys.stderr)
 
-    print(f"\n{'=' * 60}")
-    print(f"Project: {project}")
-    print(f"{'=' * 60}\n")
+    _print_logs_header(project)
 
     stamp = f"{_ts_now()} " if ts else ""
     for line in visible:
         print(f"{stamp}{line}")
+
+    if memory is not None:
+        _print_memory_sections(memory)
 
     print(f"\n{'=' * 60}\n")
     return 0

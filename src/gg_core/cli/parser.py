@@ -324,6 +324,20 @@ def create_parser() -> argparse.ArgumentParser:
             "time, ts_kind=capture - tmux has no per-line timestamps)"
         ),
     )
+    logs_parser.add_argument(
+        "--recall",
+        metavar="QUERY",
+        default=None,
+        help=(
+            "Search prior sessions of this project through the memory library "
+            "(on demand; non-fatal when memory is not installed)"
+        ),
+    )
+    logs_parser.add_argument(
+        "--brief",
+        action="store_true",
+        help="Append the memory brief (docs + recent sessions) for the project",
+    )
 
     # wait command
     wait_parser = subparsers.add_parser(
