@@ -1637,6 +1637,7 @@ def cmd_logs(
 
     memory: dict | None = None
     memory_warnings: list[str] = []
+    memory_failed = False
     if recall is not None or brief:
         memory = {}
         if recall is not None:
@@ -1648,12 +1649,15 @@ def cmd_logs(
             if mem_warning:
                 memory["recall_warning"] = mem_warning
                 memory_warnings.append(mem_warning)
+                memory_failed = True
         if brief:
             text, mem_warning = memory_brief(project)
             memory["brief"] = text
             if mem_warning:
                 memory["brief_warning"] = mem_warning
                 memory_warnings.append(mem_warning)
+                if text is None:
+                    memory_failed = True
         if memory_warnings:
             memory["warnings"] = memory_warnings
         for mem_warning in memory_warnings:
@@ -1682,8 +1686,7 @@ def cmd_logs(
             _print_logs_header(project)
             _print_memory_sections(memory)
             print(f"\n{'=' * 60}\n")
-        has_output = bool(memory.get("recall")) or bool(memory.get("brief"))
-        return 1 if memory_warnings and not has_output else 0
+        return 1 if memory_failed else 0
 
     def capture() -> list[str]:
         try:

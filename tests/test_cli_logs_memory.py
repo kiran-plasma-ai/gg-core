@@ -160,6 +160,20 @@ class TestRecall:
         assert "not project-scoped" in captured.out
         assert "memory brief is not project-scoped" in captured.err
 
+    def test_recall_failure_with_brief_text_still_exits_1(self, capsys) -> None:
+        with (
+            patch.object(run_mod, "get_pane", return_value=None),
+            patch.object(run_mod, "resolve_agent", return_value="generic"),
+            patch.object(
+                run_mod, "memory_recall", return_value=([], "memory sessions failed")
+            ),
+            patch.object(run_mod, "memory_brief", return_value=("# Brief: proj", None)),
+        ):
+            assert cmd_logs("proj", recall="q", brief=True) == 1
+        captured = capsys.readouterr()
+        assert "# Brief: proj" in captured.out
+        assert "memory sessions failed" in captured.err
+
 
 class TestBrief:
     def test_brief_is_appended(self, capsys) -> None:
