@@ -143,6 +143,80 @@ class TestWaitJob:
         assert run_mod.WAIT_JOB_LINES >= 1000
 
 
+class TestJobEnvelopeAnchoring:
+    """Only a report line counts; template and echo forms must not.
+
+    A caller pane contains the brief it sent (with the envelope template) and
+    the waiter's own printed output, so a substring search returned DONE from
+    the worker's own instructions while the turn was still running.
+    """
+
+    def _scan(self, *lines: str, job: str = "j1") -> str | None:
+        with patch.object(run_mod, "capture_pane", return_value=list(lines)):
+            return run_mod._job_status("caller", job)
+
+    # --- accepted forms -------------------------------------------------
+    def test_bare_envelope(self) -> None:
+        assert self._scan("JOB j1: DONE") == "DONE"
+
+    def test_reply_marker_and_body_without_space(self) -> None:
+        """omp joins the report's newlines: status runs into the next field."""
+        assert self._scan(" [Reply] JOB j1: DONEFile: ~/.agents/skills/x.md") == "DONE"
+
+    def test_ansi_wrapped_with_trailing_prose(self) -> None:
+        assert self._scan("[1mJOB j1: BLOCKED[0m - waiting on creds") == "BLOCKED"
+
+    def test_prose_after_status(self) -> None:
+        assert self._scan("JOB j1: BLOCKED because the build broke") == "BLOCKED"
+
+    def test_box_drawing_prefix(self) -> None:
+        assert self._scan("│ JOB j1: ESCALATE") == "ESCALATE"
+
+    def test_uppercase_reply_marker(self) -> None:
+        assert self._scan("[REPLY] JOB j1: DONE") == "DONE"
+
+    # --- rejected forms -------------------------------------------------
+    def test_brief_template_with_pipes(self) -> None:
+        line = (
+            "Report: to gateway gg-voice with `JOB j1: DONE|BLOCKED|ESCALATE` "
+            "as the first line, then evidence"
+        )
+        assert self._scan(line) is None
+
+    def test_bare_template_with_pipes(self) -> None:
+        assert self._scan("JOB j1: DONE|BLOCKED|ESCALATE") is None
+
+    def test_placeholder_after_status(self) -> None:
+        assert self._scan("JOB j1: DONE<the Report line from this brief>") is None
+
+    def test_waiter_own_output(self) -> None:
+        """gg wait itself prints '<project>: JOB <id>: <status>'."""
+        assert self._scan("gg-voice: JOB j1: DONE") is None
+
+    def test_waiter_output_behind_box_drawing(self) -> None:
+        assert self._scan("│ gg-voice: JOB j1: DONE") is None
+
+    def test_instruction_template_inside_the_brief(self) -> None:
+        """The callback instruction carries the envelope as a template line."""
+        assert self._scan("JOB j1: DONE", "GGREPORT") == "DONE"
+        # ...but a fenced copy is not a report
+        assert self._scan("```", "JOB j1: DONE|BLOCKED|ESCALATE", "```") is None
+
+    def test_other_job_ids_ignored(self) -> None:
+        assert self._scan("JOB j10: DONE", "JOB other: DONE") is None
+
+    def test_real_report_wins_over_template(self) -> None:
+        lines = [
+            "Report: to gateway gg-voice with `JOB j1: DONE|BLOCKED|ESCALATE`",
+            " [Reply] JOB j1: DONEFile: skills/gitgantt/SKILL.md",
+        ]
+        assert self._scan(*lines) == "DONE"
+
+    def test_latest_status_wins(self) -> None:
+        lines = ["JOB j1: BLOCKED because creds", "JOB j1: DONE with evidence"]
+        assert self._scan(*lines) == "DONE"
+
+
 class TestReviewRegressions:
     """Edge cases found in review."""
 

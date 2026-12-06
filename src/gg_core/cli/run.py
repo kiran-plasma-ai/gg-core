@@ -698,22 +698,49 @@ def _job_wait_hint(target: str, job_id: str | None) -> str:
     return f"ssh -o BatchMode=yes {shlex.quote(host.ssh)} {shlex.quote(command)}"
 
 
+#: Decoration a TUI puts in front of a report: whitespace and box drawing.
+_JOB_LINE_PREFIX = " \t\u00a0│┃╎╏║|╰╭╯╮─━┄┈├┤┌┐└┘┬┴┼>"
+#: ``[Reply] `` marker gg prepends to a --reply message.
+_JOB_REPLY_MARKER = re.compile(r"\[reply\]\s*", re.IGNORECASE)
+
+
+def _normalize_job_line(line: str) -> str:
+    """Strip ANSI, box-drawing/whitespace padding, and a ``[Reply]`` marker.
+
+    The caller's pane interleaves the brief it sent, the waiter's own output
+    and the report itself, so the envelope has to be anchored to the start of
+    a (normalized) line; a substring anywhere in a line is not a report.
+    """
+    plain = ANSI_ESCAPE.sub("", line).lstrip(_JOB_LINE_PREFIX)
+    marker = _JOB_REPLY_MARKER.match(plain)
+    if marker:
+        plain = plain[marker.end() :]
+    return plain
+
+
 def _job_status(project: str, job_id: str) -> str | None:
-    """Latest ``JOB <id>: STATUS`` line visible in the pane, if any.
+    """Latest ``JOB <id>: STATUS`` report line visible in the pane, if any.
 
     The report arrives as typed input in the caller's session and then
     scrolls up, so the search covers a wide scrollback window rather than the
     usual handful of lines. The last match wins (a later report supersedes).
+
+    Only a line that *starts* with the envelope counts, and the status must
+    not be followed by ``|`` or ``<``: that rejects the brief's template
+    (``JOB <id>: DONE|BLOCKED|ESCALATE``, ``JOB <id>: DONE<the report>``) and
+    the waiter's own ``<project>: JOB <id>: DONE`` output, which a substring
+    search turned into an instant false DONE.
     """
     pattern = re.compile(
-        rf"JOB\s+{re.escape(job_id)}\s*:\s*(DONE|BLOCKED|ESCALATE)", re.IGNORECASE
+        rf"JOB\s+{re.escape(job_id)}\s*:\s*(DONE|BLOCKED|ESCALATE)(?![|<])",
+        re.IGNORECASE,
     )
     try:
         lines = capture_pane(project, lines=WAIT_JOB_LINES)
     except Exception:  # noqa: BLE001 - a capture failure is not fatal to waiting
         return None
     for line in reversed(lines):
-        match = pattern.search(ANSI_ESCAPE.sub("", line))
+        match = pattern.match(_normalize_job_line(line))
         if match:
             return match.group(1).upper()
     return None
