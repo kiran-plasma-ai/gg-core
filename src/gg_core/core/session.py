@@ -907,25 +907,26 @@ def _normalize_text(text: str) -> str:
     return " ".join(text.split())
 
 
-def _composer_still_holds(project: str, message: str) -> bool:
-    """True when the tail of ``message`` sits in the composer.
+def _composer_still_holds(project: str, message: str) -> bool | None:
+    """Whether the tail of ``message`` still sits in the composer.
 
-    Only the bottom rows are inspected: a submitted message is echoed into the
-    transcript, so scanning the whole pane would report a delivered brief as
-    still pending. The composer is the last thing on screen.
+    ``True`` means it is visibly pending, ``False`` means it is gone, and
+    ``None`` means the pane could not be read - which is *not* evidence of
+    delivery, so callers must fail closed.
+
+    Rows are ANSI-stripped and joined before the search: a TUI renders a
+    newline in the message as a separate row, and searching row-by-row would
+    miss any tail that crosses that boundary.
     """
     tail = _normalize_text(message)[-40:]
     if not tail:
         return False
     try:
-        rows = [
-            _normalize_text(row)
-            for row in capture_pane(project, lines=COMPOSER_ROWS)
-            if row.strip()
-        ]
-    except Exception:  # noqa: BLE001 - best-effort diagnosis only
-        return False
-    return any(tail in row for row in rows)
+        rows = capture_pane(project, lines=COMPOSER_ROWS)
+    except Exception:  # noqa: BLE001 - reported as "cannot verify"
+        return None
+    visible = _normalize_text(" ".join(ANSI_ESCAPE.sub("", row) for row in rows))
+    return tail in visible
 
 
 def _latest_answer(project: str) -> list[str]:
@@ -946,6 +947,22 @@ def _turn_started(project: str) -> bool:
         return False
 
 
+def _pending_question_id(project: str) -> str | None:
+    """The live ask/approval call id, or None when no form is up.
+
+    ``gg answer`` types into a live form, so the form disappearing (a new
+    call id or None) is the evidence that the answer was accepted. Detection
+    failure returns None and falls back to the normal submit signals.
+    """
+    try:
+        from .status import get_pending_question
+
+        pending = get_pending_question(project)
+        return pending.call_id if pending is not None else None
+    except Exception:  # noqa: BLE001 - best-effort, not a delivery signal
+        return None
+
+
 def _submit_message(project: str, message: str) -> bool:
     """Press Enter until the turn starts; False when it never does.
 
@@ -962,21 +979,52 @@ def _submit_message(project: str, message: str) -> bool:
         SUBMIT_SETTLE_MAX,
     )
     time.sleep(settle)
+
+    # An already-working session (including one showing a form) cannot use
+    # WORKING as proof of *our* submit. The baseline also stops another
+    # turn's answer from being mistaken for ours.
+    was_working = _turn_started(project)
+    pending_call = _pending_question_id(project)
     baseline = _latest_answer(project)
+
     for _attempt in range(SUBMIT_ENTER_RETRIES + 1):
         if not send_enter(project):
             return False
         deadline = time.monotonic() + SUBMIT_VERIFY_TIMEOUT
         while time.monotonic() < deadline:
-            if _turn_started(project):
+            if pending_call is not None:
+                if _pending_question_id(project) != pending_call:
+                    return True
+            elif was_working:
+                holds = _composer_still_holds(project, message)
+                if holds is False:
+                    return True
+                if holds is None:
+                    return False
+            elif _turn_started(project):
                 return True
             time.sleep(0.1)
-        # No working state. A new answer means the turn ran and finished
-        # between polls; an empty composer means the TUI consumed the text.
+
+        if pending_call is not None:
+            if _pending_question_id(project) != pending_call:
+                return True
+            continue
+        if was_working:
+            holds = _composer_still_holds(project, message)
+            if holds is False:
+                return True
+            if holds is None:
+                return False
+            continue
+        # Idle session: a new answer means the turn ran and finished between
+        # polls; a composer that no longer holds the text was consumed.
         if _latest_answer(project) != baseline:
             return True
-        if not _composer_still_holds(project, message):
+        holds = _composer_still_holds(project, message)
+        if holds is False:
             return True
+        if holds is None:
+            return False
     return False
 
 
@@ -1010,8 +1058,9 @@ def send_command(project: str, message: str) -> None:
         raise SessionError(
             f"message not submitted: the text is in {project}'s composer but the "
             f"turn did not start after {SUBMIT_ENTER_RETRIES + 1} Enter attempt(s). "
-            f"Press Enter in the session (gg attach {project}) or resend; the "
-            f"text was not lost."
+            f"Press Enter in the session (gg attach {project}) to submit it; if "
+            f"you resend, clear the composer first so the brief is not pasted "
+            f"twice."
         )
 
 

@@ -19,6 +19,7 @@ logical/resolved directories plus any recorded worktree and lets
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import os
 import sys
 from dataclasses import dataclass
@@ -27,7 +28,7 @@ from types import ModuleType
 
 from .worktree import recorded_worktree
 
-#: memory's default and current maximum for session hits.
+#: gg asks for the full result window; the library accepts 1-100.
 MEMORY_RECALL_LIMIT = 20
 
 
@@ -49,33 +50,52 @@ def find_memory_root() -> Path:
 
 
 def _load_api() -> ModuleType | None:
-    """Import the memory package, or None when it is not installed.
+    """Load the memory package, or None when it is missing or unusable.
 
-    A configured checkout (``GG_MEMORY_ROOT``/``MEMORY_ROOT``/``~/memory``)
-    is put at the front of ``sys.path`` so a stale path entry cannot shadow
-    it; when no checkout exists, an already-installed package is used.
-    Missing dependencies or a partial checkout degrade to the caller's
-    warning instead of crashing ``gg logs``.
+    A checkout is loaded from its ``__init__.py`` by path, so no entry is
+    added to ``sys.path`` and a stale path cannot shadow it. Without a
+    checkout an installed package is used. Import-time failures in the
+    local, actively edited checkout are treated as "unavailable": a
+    retrieval failure must not crash ``gg logs``.
     """
     root = find_memory_root()
-    if (root / "memory" / "__init__.py").is_file():
-        entry = str(root)
-        if entry in sys.path:
-            sys.path.remove(entry)
-        sys.path.insert(0, entry)
+    init = root / "memory" / "__init__.py"
+    loaded_here = False
 
-    try:
-        module = importlib.import_module("memory")
-    except ImportError:
-        return None
+    if init.is_file():
+        existing = sys.modules.get("memory")
+        if existing is not None and getattr(existing, "__file__", None) == str(init):
+            module = existing
+        else:
+            spec = importlib.util.spec_from_file_location(
+                "memory", init, submodule_search_locations=[str(init.parent)]
+            )
+            if spec is None or spec.loader is None:
+                return None
+            module = importlib.util.module_from_spec(spec)
+            sys.modules["memory"] = module
+            loaded_here = True
+            try:
+                spec.loader.exec_module(module)
+            except Exception:  # noqa: BLE001 - broken checkout is non-fatal
+                sys.modules.pop("memory", None)
+                return None
+    else:
+        try:
+            module = importlib.import_module("memory")
+        except Exception:  # noqa: BLE001 - broken install is non-fatal
+            return None
+
     if not all(hasattr(module, name) for name in ("Memory", "MemoryError")):
+        if loaded_here:
+            sys.modules.pop("memory", None)
         return None
     return module
 
 
 def missing_memory_warning() -> str:
     return (
-        f"memory library not found under {find_memory_root()} "
+        f"memory library not found or unusable under {find_memory_root()} "
         "(set GG_MEMORY_ROOT/MEMORY_ROOT; expected 'from memory import Memory')"
     )
 
@@ -112,6 +132,10 @@ def memory_recall(
         ``(hits, warning)``; the warning is non-fatal and the caller still
         prints the pane log. Both are empty/None when memory is absent.
     """
+    query = query.strip()
+    if not query:
+        return [], "memory recall needs a non-empty query"
+
     module = _load_api()
     if module is None:
         return [], missing_memory_warning()
@@ -120,16 +144,19 @@ def memory_recall(
         hits = module.Memory().sessions(
             query, limit=limit, working_dirs=_project_dirs(project)
         )
-    except module.MemoryError as exc:
+        return [
+            MemoryHit(path=str(hit.path), snippet=str(hit.snippet)) for hit in hits
+        ], None
+    except (
+        module.MemoryError,
+        ValueError,
+        OSError,
+        TypeError,
+        AttributeError,
+    ) as exc:
+        # A pre-working_dirs memory build raises TypeError; a broken or
+        # incompatible library must not hide the pane either.
         return [], _failure_warning("sessions", exc)
-    except (OSError, TypeError) as exc:
-        # A pre-working_dirs memory build raises TypeError; either way the
-        # pane log remains the primary output.
-        return [], _failure_warning("sessions", exc)
-
-    return [
-        MemoryHit(path=str(hit.path), snippet=str(hit.snippet)) for hit in hits
-    ], None
 
 
 def memory_brief(project: str) -> tuple[str | None, str | None]:
@@ -139,9 +166,29 @@ def memory_brief(project: str) -> tuple[str | None, str | None]:
         return None, missing_memory_warning()
 
     try:
-        text = module.Memory().brief(project)
-    except module.MemoryError as exc:
-        return None, _failure_warning("brief", exc)
-    except (OSError, TypeError) as exc:
+        memory = module.Memory()
+    except Exception as exc:  # noqa: BLE001 - library boundary
+        return None, _failure_warning("library", exc)
+
+    dirs = _project_dirs(project)
+    try:
+        text = memory.brief(project, working_dirs=dirs)
+    except TypeError:
+        # Older library: keep the brief useful, but say it is not scoped.
+        try:
+            text = memory.brief(project)
+        except (
+            module.MemoryError,
+            ValueError,
+            OSError,
+            TypeError,
+            AttributeError,
+        ) as exc:
+            return None, _failure_warning("brief", exc)
+        return (
+            str(text).rstrip(),
+            "memory brief is not project-scoped; update the memory library",
+        )
+    except (module.MemoryError, ValueError, OSError, AttributeError) as exc:
         return None, _failure_warning("brief", exc)
     return str(text).rstrip(), None

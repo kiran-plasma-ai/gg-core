@@ -215,6 +215,27 @@ class TestCmdAnswer:
         ]
         assert not (queue_env / "send-queue" / "proj.json").exists()
 
+    def test_delivery_failure_preserves_failed_and_remaining(self, queue_env) -> None:
+        from gg_core._errors import SessionError
+
+        queue = queue_env / "send-queue"
+        queue.mkdir()
+        path = queue / "proj.json"
+        path.write_text(json.dumps(["one", "two", "three"]))
+
+        def send(_project: str, message: str) -> None:
+            if message == "two":
+                raise SessionError("message not submitted")
+
+        with (
+            patch.object(run_mod, "send_command", side_effect=send),
+            pytest.raises(SessionError),
+        ):
+            run_mod._deliver_queued("proj")
+
+        # "one" was delivered and removed; the failed and later messages stay.
+        assert json.loads(path.read_text()) == ["two", "three"]
+
 
 class TestSendLongMessages:
     """No 10k guard: long briefs are pasted whole through a tmux buffer."""
@@ -258,9 +279,7 @@ class TestSendLongMessages:
             assert run_mod.cmd_send("proj", use_stdin=True) == 0
         assert send_mock.call_args.args == ("proj", text)
 
-    def test_file_50k_reaches_send_command_intact(
-        self, queue_env, tmp_path
-    ) -> None:
+    def test_file_50k_reaches_send_command_intact(self, queue_env, tmp_path) -> None:
         text = self._long_text(50_000)
         path = tmp_path / "brief.txt"
         path.write_text(text, encoding="utf-8")

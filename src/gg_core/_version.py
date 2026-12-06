@@ -43,5 +43,5 @@ def get_commit() -> str:
 
 
 def version_string() -> str:
-    """Human-readable version, e.g. ``gg-core 0.5.0 (95c747b)``."""
+    """Human-readable version, e.g. ``gg-core 0.6.0 (95c747b)``."""
     return f"gg-core {__version__} ({get_commit()})"

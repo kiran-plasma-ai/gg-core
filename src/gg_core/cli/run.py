@@ -670,13 +670,21 @@ def _queue_load(project: str) -> list[str]:
     return [str(m) for m in data]
 
 
+def _queue_write(project: str, messages: list[str]) -> None:
+    """Persist the queue, or remove it when nothing remains."""
+    if not messages:
+        _queue_clear(project)
+        return
+    _queue_path(project).write_text(
+        json.dumps(messages, ensure_ascii=False), encoding="utf-8"
+    )
+
+
 def _queue_append(project: str, message: str) -> int:
     """Append a message to the project queue; return the pending count."""
     messages = _queue_load(project)
     messages.append(message)
-    _queue_path(project).write_text(
-        json.dumps(messages, ensure_ascii=False), encoding="utf-8"
-    )
+    _queue_write(project, messages)
     return len(messages)
 
 
@@ -688,17 +696,22 @@ def _queue_clear(project: str) -> None:
 def _deliver_queued(project: str) -> int:
     """Deliver queued messages in order; return how many were sent.
 
-    An over-limit queued message is reported and skipped (the limit may
-    have changed after queueing); it does not block the rest of the queue.
+    Progress is persisted after each success, so a failure leaves the failed
+    message and everything after it on disk. The failed message may still be
+    in the target's composer; clear that before the next flush.
     """
-    queued = _queue_load(project)
-    if not queued:
+    remaining = _queue_load(project)
+    if not remaining:
         return 0
-    _queue_clear(project)
+
     delivered = 0
-    for message in queued:
-        send_command(project, message)
+    while remaining:
+        send_command(project, remaining[0])
+        remaining.pop(0)
         delivered += 1
+        if remaining:
+            _queue_write(project, remaining)
+    _queue_clear(project)
     return delivered
 
 
@@ -1566,14 +1579,22 @@ def _print_memory_sections(memory: dict) -> None:
     if "recall" in memory:
         print(f"\n--- Prior sessions (memory: {memory.get('query', '')}) ---")
         hits = memory["recall"]
-        if hits:
+        if memory.get("recall_warning"):
+            print("(memory unavailable - see warning)")
+        elif hits:
             for hit in hits:
                 print(f"{hit['path']}\t{hit['snippet']}")
         else:
             print("(no prior-session hits for this project)")
     if "brief" in memory:
         print("\n--- Memory brief ---")
-        print(memory.get("brief") or "(empty)")
+        text = memory.get("brief")
+        if text is not None:
+            print(text or "(empty)")
+            if memory.get("brief_warning"):
+                print("(brief is not project-scoped - see warning)")
+        else:
+            print("(memory unavailable - see warning)")
 
 
 def cmd_logs(
@@ -1600,8 +1621,8 @@ def cmd_logs(
         since: Only capture output newer than this (e.g. ``5m``, ``2h``)
         follow: Stream new output until Ctrl-C
         as_json: Emit one JSON object per capture batch instead of text
-        recall: Query the memory CLI for prior sessions of this project
-        brief: Append ``memory brief <project>`` pointers
+        recall: Query the memory library for prior sessions of this project
+        brief: Append the project-scoped memory brief
     """
     validate_project(project)
     if follow and (recall is not None or brief):
@@ -1609,6 +1630,9 @@ def cmd_logs(
             "--recall/--brief are one-shot and cannot be combined with --follow",
             file=sys.stderr,
         )
+        return 2
+    if recall is not None and not recall.strip():
+        print("--recall requires a non-empty query", file=sys.stderr)
         return 2
 
     memory: dict | None = None
@@ -1622,11 +1646,13 @@ def cmd_logs(
                 {"path": hit.path, "snippet": hit.snippet} for hit in hits
             ]
             if mem_warning:
+                memory["recall_warning"] = mem_warning
                 memory_warnings.append(mem_warning)
         if brief:
             text, mem_warning = memory_brief(project)
             memory["brief"] = text
             if mem_warning:
+                memory["brief_warning"] = mem_warning
                 memory_warnings.append(mem_warning)
         if memory_warnings:
             memory["warnings"] = memory_warnings
@@ -1651,7 +1677,7 @@ def cmd_logs(
         # A stopped session has no pane, but its native transcript is exactly
         # what --recall/--brief are for. Report memory even without a pane.
         if as_json:
-            print(_logs_json(project, [], ts, raw, memory=memory))
+            print(_logs_json(project, [], ts, raw, since=since, memory=memory))
         else:
             _print_logs_header(project)
             _print_memory_sections(memory)

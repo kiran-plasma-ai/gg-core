@@ -172,10 +172,7 @@ class TestTmuxPasteText:
     def test_paste_sends_exact_utf8_once(self):
         calls: list[tuple[str, tuple]] = []
         captured: dict[str, bytes] = {}
-        text = (
-            'line one\nline "two" $HOME `tick`\n'
-            "árvíztűrő tükörfúrógép " + "x" * 500
-        )
+        text = 'line one\nline "two" $HOME `tick`\nárvíztűrő tükörfúrógép ' + "x" * 500
         pane = self._pane(calls, captured=captured)
         with patch("gg_core.core.tmux.get_pane", return_value=pane):
             assert paste_text("proj", text) is True
@@ -188,6 +185,16 @@ class TestTmuxPasteText:
         assert paste_args[-1] == "%7"
         # The private temp file is removed after loading.
         assert not Path(calls[0][1][-1]).exists()
+
+    def test_preserves_non_utf8_stdin_bytes(self):
+        """stdin uses surrogateescape; the paste must round-trip those bytes."""
+        calls: list[tuple[str, tuple]] = []
+        captured: dict[str, bytes] = {}
+        pane = self._pane(calls, captured=captured)
+        text = "hello\udcffworld"
+        with patch("gg_core.core.tmux.get_pane", return_value=pane):
+            assert paste_text("proj", text) is True
+        assert captured["bytes"] == b"hello\xffworld"
 
     def test_empty_text_is_a_noop(self):
         calls: list[tuple[str, tuple]] = []

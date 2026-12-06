@@ -509,6 +509,7 @@ class TestSendCommand:
     """Tests for send_command function."""
 
     @patch("gg_core.core.session.get_tmux")
+    @patch("gg_core.core.session._pending_question_id", return_value=None)
     @patch("gg_core.core.session._composer_still_holds", return_value=True)
     @patch("gg_core.core.session._latest_answer", return_value=[])
     @patch("gg_core.core.session.send_enter", return_value=True)
@@ -521,6 +522,7 @@ class TestSendCommand:
         mock_send_enter,
         _answer,
         _composer,
+        _pending,
         mock_get_tmux,
     ):
         """Text and submit are separate operations, then the turn is verified."""
@@ -528,8 +530,8 @@ class TestSendCommand:
         mock_tmux.has_session.return_value = True
         mock_get_tmux.return_value = mock_tmux
 
-        # working once Enter lands
-        with patch.object(session_module, "_turn_started", return_value=True):
+        # idle before Enter, working once Enter lands
+        with patch.object(session_module, "_turn_started", side_effect=[False, True]):
             send_command("testproj", "echo hello")
 
         mock_paste_text.assert_called_once_with("testproj", "echo hello")
@@ -551,6 +553,51 @@ class TestSendCommand:
             send_command("invalid;name", "echo hello")
 
 
+class TestComposerDetection:
+    """The composer check must see the same text a human sees."""
+
+    def test_joins_multiline_composer_rows(self):
+        from gg_core.core import session as sm
+
+        rows = ["> … path carefully and report", "  back.", "  Thanks!"]
+        with patch.object(sm, "capture_pane", return_value=rows):
+            assert (
+                sm._composer_still_holds(
+                    "proj", "path carefully and report back.\nThanks!"
+                )
+                is True
+            )
+
+    def test_strips_ansi_before_comparing(self):
+        from gg_core.core import session as sm
+
+        with patch.object(
+            sm, "capture_pane", return_value=["\x1b[31mfiller text ok\x1b[0m"]
+        ):
+            assert sm._composer_still_holds("proj", "filler text ok") is True
+
+    def test_tail_ignores_whitespace(self):
+        from gg_core.core import session as sm
+
+        with patch.object(sm, "capture_pane", return_value=["  filler  text ok  "]):
+            assert sm._composer_still_holds("proj", "filler text ok") is True
+
+    def test_check_ignores_transcript_echo(self):
+        """A delivered brief is echoed above the composer, not inside it."""
+        from gg_core.core import session as sm
+
+        rows = ["· turn 1 done", "", "  ⠇ working 3s", "", ""]
+        with patch.object(sm, "capture_pane", return_value=rows) as capture:
+            assert sm._composer_still_holds("proj", "filler text ok") is False
+        capture.assert_called_once_with("proj", lines=sm.COMPOSER_ROWS)
+
+    def test_capture_failure_is_not_evidence_of_delivery(self):
+        from gg_core.core import session as sm
+
+        with patch.object(sm, "capture_pane", side_effect=RuntimeError("tmux died")):
+            assert sm._composer_still_holds("proj", "filler text ok") is None
+
+
 class TestSubmitMessage:
     """Regression: a long paste must actually start the turn.
 
@@ -563,6 +610,7 @@ class TestSubmitMessage:
         from gg_core.core import session as sm
 
         with (
+            patch.object(sm, "_pending_question_id", return_value=None),
             patch.object(sm.time, "sleep"),
             patch.object(sm, "SUBMIT_VERIFY_TIMEOUT", 0.02),
             patch.object(sm, "_composer_still_holds", return_value=True),
@@ -581,6 +629,7 @@ class TestSubmitMessage:
         from gg_core.core import session as sm
 
         with (
+            patch.object(sm, "_pending_question_id", return_value=None),
             patch.object(sm.time, "sleep"),
             patch.object(sm, "SUBMIT_VERIFY_TIMEOUT", 0.02),
             patch.object(sm, "_turn_started", return_value=False),
@@ -595,6 +644,7 @@ class TestSubmitMessage:
         from gg_core.core import session as sm
 
         with (
+            patch.object(sm, "_pending_question_id", return_value=None),
             patch.object(sm.time, "sleep"),
             patch.object(sm, "SUBMIT_VERIFY_TIMEOUT", 0.02),
             patch.object(sm, "_turn_started", return_value=False),
@@ -604,10 +654,87 @@ class TestSubmitMessage:
             assert sm._submit_message("proj", "brief") is True
         assert mock_enter.call_count == 1
 
+    def test_capture_failure_fails_closed(self):
+        """A dead pane is not proof of delivery."""
+        from gg_core.core import session as sm
+
+        with (
+            patch.object(sm, "_pending_question_id", return_value=None),
+            patch.object(sm.time, "sleep"),
+            patch.object(sm, "SUBMIT_VERIFY_TIMEOUT", 0.02),
+            patch.object(sm, "_turn_started", return_value=False),
+            patch.object(sm, "_composer_still_holds", return_value=None),
+            patch.object(sm, "send_enter", return_value=True) as mock_enter,
+        ):
+            assert sm._submit_message("proj", "brief") is False
+        assert mock_enter.call_count == 1
+
+    def test_busy_turn_is_not_its_own_evidence(self):
+        """An already-working session cannot confirm our submit."""
+        from gg_core.core import session as sm
+
+        with (
+            patch.object(sm, "_pending_question_id", return_value=None),
+            patch.object(sm.time, "sleep"),
+            patch.object(sm, "SUBMIT_VERIFY_TIMEOUT", 0.02),
+            patch.object(sm, "_turn_started", return_value=True),
+            patch.object(sm, "_latest_answer", return_value=[]),
+            patch.object(sm, "_composer_still_holds", return_value=True),
+            patch.object(sm, "send_enter", return_value=True) as mock_enter,
+        ):
+            assert sm._submit_message("proj", "brief") is False
+        assert mock_enter.call_count == sm.SUBMIT_ENTER_RETRIES + 1
+
+    def test_busy_turn_queues_when_composer_clears(self):
+        from gg_core.core import session as sm
+
+        with (
+            patch.object(sm, "_pending_question_id", return_value=None),
+            patch.object(sm.time, "sleep"),
+            patch.object(sm, "SUBMIT_VERIFY_TIMEOUT", 0.02),
+            patch.object(sm, "_turn_started", return_value=True),
+            patch.object(sm, "_composer_still_holds", return_value=False),
+            patch.object(sm, "send_enter", return_value=True) as mock_enter,
+        ):
+            assert sm._submit_message("proj", "brief") is True
+        assert mock_enter.call_count == 1
+
+    def test_form_answer_clears_the_form(self):
+        from gg_core.core import session as sm
+
+        state = {"call": "call-1"}
+
+        def enter(_project: str) -> bool:
+            state["call"] = None
+            return True
+
+        with (
+            patch.object(
+                sm, "_pending_question_id", side_effect=lambda _p: state["call"]
+            ),
+            patch.object(sm.time, "sleep"),
+            patch.object(sm, "SUBMIT_VERIFY_TIMEOUT", 0.02),
+            patch.object(sm, "send_enter", side_effect=enter),
+        ):
+            assert sm._submit_message("proj", "yes") is True
+
+    def test_form_answer_that_never_clears_is_a_failure(self):
+        from gg_core.core import session as sm
+
+        with (
+            patch.object(sm, "_pending_question_id", return_value="call-1"),
+            patch.object(sm.time, "sleep"),
+            patch.object(sm, "SUBMIT_VERIFY_TIMEOUT", 0.02),
+            patch.object(sm, "send_enter", return_value=True) as mock_enter,
+        ):
+            assert sm._submit_message("proj", "yes") is False
+        assert mock_enter.call_count == sm.SUBMIT_ENTER_RETRIES + 1
+
     def test_enter_failure_is_reported(self):
         from gg_core.core import session as sm
 
         with (
+            patch.object(sm, "_pending_question_id", return_value=None),
             patch.object(sm.time, "sleep"),
             patch.object(sm, "SUBMIT_VERIFY_TIMEOUT", 0.02),
             patch.object(sm, "send_enter", return_value=False),
@@ -619,8 +746,10 @@ class TestSubmitMessage:
 
         sleeps: list[float] = []
         with (
+            patch.object(sm, "_pending_question_id", return_value=None),
             patch.object(sm.time, "sleep", side_effect=sleeps.append),
-            patch.object(sm, "_turn_started", return_value=True),
+            patch.object(sm, "_turn_started", return_value=False),
+            patch.object(sm, "_composer_still_holds", return_value=False),
             patch.object(sm, "send_enter", return_value=True),
         ):
             sm._submit_message("proj", "small")
@@ -644,22 +773,6 @@ class TestSubmitMessage:
 
         with pytest.raises(SessionError, match="not submitted"):
             send_command("testproj", "echo hello")
-
-    def test_composer_tail_ignores_whitespace(self):
-        from gg_core.core import session as sm
-
-        with patch.object(sm, "capture_pane", return_value=["  filler  text ok  "]):
-            assert sm._composer_still_holds("proj", "filler text ok") is True
-
-    def test_composer_check_ignores_transcript_echo(self):
-        """A delivered brief is echoed above the composer, not inside it."""
-        from gg_core.core import session as sm
-
-        rows = ["· turn 1 done", "", "  ⠇ working 3s", "", ""]
-        with patch.object(sm, "capture_pane", return_value=rows) as capture:
-            assert sm._composer_still_holds("proj", "filler text ok") is False
-        # Only the composer rows are read, so the transcript echo cannot match.
-        capture.assert_called_once_with("proj", lines=sm.COMPOSER_ROWS)
 
     @patch("gg_core.core.session.get_tmux")
     @patch("gg_core.core.session._submit_message", return_value=True)

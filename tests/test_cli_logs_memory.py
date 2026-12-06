@@ -98,13 +98,67 @@ class TestRecall:
             ),
         ):
             assert cmd_logs("proj", recall="q") == 1
-        assert "memory command not found" in capsys.readouterr().err
+        captured = capsys.readouterr()
+        assert "memory command not found" in captured.err
+        assert "memory unavailable" in captured.out
+
+    def test_empty_query_exits_2_without_calling_memory(self, capsys) -> None:
+        with patch.object(run_mod, "memory_recall") as recall:
+            assert cmd_logs("proj", recall="   ") == 2
+        recall.assert_not_called()
+        assert "non-empty query" in capsys.readouterr().err
 
     def test_follow_is_refused(self, capsys) -> None:
         with patch.object(run_mod, "get_pane") as pane:
             assert cmd_logs("proj", follow=True, recall="q") == 2
+            assert cmd_logs("proj", follow=True, brief=True) == 2
         pane.assert_not_called()
         assert "one-shot" in capsys.readouterr().err
+
+    def test_no_pane_json_keeps_since(self, capsys) -> None:
+        with (
+            patch.object(run_mod, "get_pane", return_value=None),
+            patch.object(run_mod, "resolve_agent", return_value="generic"),
+            patch.object(run_mod, "memory_recall", return_value=([], None)),
+        ):
+            assert cmd_logs("proj", recall="q", as_json=True, since="1h") == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["since"] == "1h"
+
+    def test_unavailable_brief_is_not_reported_as_empty(self, capsys) -> None:
+        with (
+            patch.object(run_mod, "get_pane", return_value=None),
+            patch.object(run_mod, "resolve_agent", return_value="generic"),
+            patch.object(
+                run_mod,
+                "memory_brief",
+                return_value=(None, "memory command not found"),
+            ),
+        ):
+            assert cmd_logs("proj", brief=True) == 1
+        captured = capsys.readouterr()
+        assert "memory command not found" in captured.err
+        assert "memory unavailable" in captured.out
+        assert "(empty)" not in captured.out
+
+    def test_unscoped_brief_still_shows_its_text(self, capsys) -> None:
+        with (
+            patch.object(run_mod, "get_pane", return_value=None),
+            patch.object(run_mod, "resolve_agent", return_value="generic"),
+            patch.object(
+                run_mod,
+                "memory_brief",
+                return_value=(
+                    "# Brief: proj\n## Docs\n- README",
+                    "memory brief is not project-scoped",
+                ),
+            ),
+        ):
+            assert cmd_logs("proj", brief=True) == 0
+        captured = capsys.readouterr()
+        assert "# Brief: proj" in captured.out
+        assert "not project-scoped" in captured.out
+        assert "memory brief is not project-scoped" in captured.err
 
 
 class TestBrief:

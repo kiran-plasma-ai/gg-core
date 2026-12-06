@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import sys
 import textwrap
 from pathlib import Path
@@ -47,12 +46,16 @@ FAKE_PACKAGE = textwrap.dedent(
                 raise m.MemoryError("index missing; run 'memory index'", 3)
             return [m.SessionHit("/sessions/proj.json", "prior evidence")]
 
-        def brief(self, project, max_bytes=6000):
+        def brief(self, project, max_bytes=6000, working_dirs=None):
             import memory as m
-            m.LAST = {"project": project, "max_bytes": max_bytes}
+            m.LAST = {
+                "project": project,
+                "max_bytes": max_bytes,
+                "working_dirs": [str(p) for p in (working_dirs or [])],
+            }
             if m.FAIL:
                 raise m.MemoryError("brief failed", 4)
-            return m.BRIEF + "\\n"
+            return m.BRIEF
     """
 )
 
@@ -67,8 +70,7 @@ def fake_memory(tmp_path, monkeypatch):
     monkeypatch.delenv("GG_MEMORY_CMD", raising=False)
     monkeypatch.setattr(memory_mod, "recorded_worktree", lambda _p: None)
     monkeypatch.delitem(sys.modules, "memory", raising=False)
-    monkeypatch.syspath_prepend(str(tmp_path))
-    importlib.import_module("memory")
+    assert memory_mod._load_api() is not None
     yield tmp_path
     sys.modules.pop("memory", None)
 
@@ -121,13 +123,39 @@ class TestBrief:
         text, warning = memory_brief("proj")
         assert warning is None
         assert text == "# Brief: proj\n## Docs\n- README"
-        assert _fake().LAST == {"project": "proj", "max_bytes": 6000}
+        last = _fake().LAST
+        assert last["project"] == "proj" and last["max_bytes"] == 6000
+
+    def test_passes_project_working_dirs(self, fake_memory) -> None:
+        memory_brief("proj")
+        dirs = _fake().LAST["working_dirs"]
+        assert str(Path.home() / "proj") in dirs
+        assert str((Path.home() / "proj").resolve()) in dirs
 
     def test_library_error_is_a_warning(self, fake_memory) -> None:
         _fake().FAIL = True
         text, warning = memory_brief("proj")
         assert text is None
         assert warning == "memory brief failed: brief failed"
+
+    def test_unscoped_library_falls_back_with_a_warning(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        package = tmp_path / "memory"
+        package.mkdir()
+        (package / "__init__.py").write_text(
+            "class MemoryError(Exception):\n    pass\n"
+            "class Memory:\n"
+            "    def brief(self, project, max_bytes=6000):\n"
+            "        return '# Brief: ' + project\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("GG_MEMORY_ROOT", str(tmp_path))
+        monkeypatch.delitem(sys.modules, "memory", raising=False)
+        text, warning = memory_brief("proj")
+        assert text == "# Brief: proj"
+        assert warning and "not project-scoped" in warning
+        sys.modules.pop("memory", None)
 
 
 class TestMissing:
@@ -151,4 +179,31 @@ class TestMissing:
         hits, warning = memory_recall("proj", "query")
         assert hits == []
         assert warning and "memory library not found" in warning
+        assert str(tmp_path) not in sys.path
         sys.modules.pop("memory", None)
+
+    def test_broken_checkout_is_a_warning_not_a_crash(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        package = tmp_path / "memory"
+        package.mkdir()
+        (package / "__init__.py").write_text(
+            'raise RuntimeError("broken checkout")\n', encoding="utf-8"
+        )
+        monkeypatch.setenv("GG_MEMORY_ROOT", str(tmp_path))
+        monkeypatch.delitem(sys.modules, "memory", raising=False)
+        hits, warning = memory_recall("proj", "query")
+        assert hits == []
+        assert warning and "memory library not found" in warning
+        assert "memory" not in sys.modules
+
+    def test_lookup_does_not_mutate_sys_path(self, fake_memory) -> None:
+        memory_recall("proj", "query")
+        assert str(fake_memory) not in sys.path
+
+
+class TestEmptyQuery:
+    def test_blank_query_is_a_warning(self, fake_memory) -> None:
+        hits, warning = memory_recall("proj", "   ")
+        assert hits == []
+        assert warning and "non-empty" in warning

@@ -264,7 +264,9 @@ def paste_text(session: str, text: str) -> bool:
         fd, path = tempfile.mkstemp(prefix="gg-send-", suffix=".txt")
         with os.fdopen(fd, "wb") as fh:
             fd = -1  # os.fdopen owns the descriptor now
-            fh.write(text.encode("utf-8"))
+            # stdin decodes with surrogateescape; preserve those bytes rather
+            # than failing on a non-UTF-8 payload.
+            fh.write(text.encode("utf-8", "surrogateescape"))
 
         loaded = pane.cmd("load-buffer", "-b", buffer_name, path)
         if loaded.returncode != 0:
