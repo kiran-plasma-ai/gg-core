@@ -175,6 +175,59 @@ class TestRecall:
         assert "memory sessions failed" in captured.err
 
 
+class TestSnippetText:
+    """Text mode is for humans; JSON keeps the full 300-byte memory snippet."""
+
+    def test_collapses_whitespace_and_escapes(self) -> None:
+        raw = '{"type":"message",\\n"text":"hello\\tworld"}\n\n'
+        assert run_mod._text_snippet(raw) == '{"type":"message", "text":"hello world"}'
+
+    def test_strips_ansi_and_control_chars(self) -> None:
+        assert run_mod._text_snippet("\x1b[31mred\x1b[0m\x07 text") == "red text"
+
+    def test_caps_long_snippet_with_ellipsis(self) -> None:
+        out = run_mod._text_snippet("x" * 400)
+        assert len(out) <= run_mod.MEMORY_SNIPPET_MAX
+        assert out.endswith("…")
+
+    def test_keeps_unicode(self) -> None:
+        assert run_mod._text_snippet("árvíztűrő tükörfúrógép") == (
+            "árvíztűrő tükörfúrógép"
+        )
+
+    def test_text_output_is_one_line_but_json_is_full(self, capsys) -> None:
+        raw = '{"type":"message",' + "\\n" + "x" * 400 + "}"
+        with (
+            patch.object(run_mod, "get_pane", return_value=None),
+            patch.object(run_mod, "resolve_agent", return_value="generic"),
+            patch.object(
+                run_mod,
+                "memory_recall",
+                return_value=([MemoryHit("/p/x.json", raw)], None),
+            ),
+        ):
+            assert cmd_logs("proj", recall="q") == 0
+        out = capsys.readouterr().out
+        line = next(ln for ln in out.splitlines() if ln.startswith("/p/x.json"))
+        snippet = line.split("\t", 1)[1]
+        assert len(snippet) <= run_mod.MEMORY_SNIPPET_MAX
+        assert snippet.endswith("…")
+        assert raw not in out
+
+        with (
+            patch.object(run_mod, "get_pane", return_value=None),
+            patch.object(run_mod, "resolve_agent", return_value="generic"),
+            patch.object(
+                run_mod,
+                "memory_recall",
+                return_value=([MemoryHit("/p/x.json", raw)], None),
+            ),
+        ):
+            assert cmd_logs("proj", recall="q", as_json=True) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["memory"]["recall"][0]["snippet"] == raw
+
+
 class TestBrief:
     def test_brief_is_appended(self, capsys) -> None:
         with (

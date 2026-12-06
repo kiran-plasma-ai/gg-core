@@ -1,6 +1,6 @@
 [project]
 name = "gg-core"
-version = "0.6.0"
+version = "0.6.1"
 description = "GitGantt core - session management via tmux"
 readme = "README.md"
 requires-python = ">=3.10"

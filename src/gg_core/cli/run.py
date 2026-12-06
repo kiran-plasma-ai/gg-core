@@ -1574,6 +1574,29 @@ def _print_logs_header(project: str) -> None:
     print(f"{'=' * 60}\n")
 
 
+#: Text-mode recall snippets are for reading; JSON keeps memory's full value.
+MEMORY_SNIPPET_MAX = 160
+#: Escaped control characters inside JSON/tool-output snippets.
+_SNIPPET_ESCAPE_RE = re.compile(r"\\[nrtbf]")
+
+
+def _text_snippet(snippet: str) -> str:
+    """One readable line for a raw transcript snippet.
+
+    Memory already bounds snippets to ~300 bytes, but they are often raw JSONL
+    or escaped tool output. Collapse whitespace/escapes, strip ANSI/control
+    bytes, and cap the result; the JSON output keeps the original.
+    """
+    text = ANSI_ESCAPE.sub("", snippet)
+    text = _SNIPPET_ESCAPE_RE.sub(" ", text)
+    text = text.replace('\\"', '"')
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", text)
+    text = " ".join(text.split())
+    if len(text) > MEMORY_SNIPPET_MAX:
+        text = text[: MEMORY_SNIPPET_MAX - 1].rstrip() + "…"
+    return text
+
+
 def _print_memory_sections(memory: dict) -> None:
     """Print the on-demand memory additions under the pane log."""
     if "recall" in memory:
@@ -1583,7 +1606,7 @@ def _print_memory_sections(memory: dict) -> None:
             print("(memory unavailable - see warning)")
         elif hits:
             for hit in hits:
-                print(f"{hit['path']}\t{hit['snippet']}")
+                print(f"{hit['path']}\t{_text_snippet(hit['snippet'])}")
         else:
             print("(no prior-session hits for this project)")
     if "brief" in memory:

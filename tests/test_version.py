@@ -7,7 +7,7 @@ from gg_core._version import _REPO_ROOT
 
 
 def test_version_matches_package_metadata() -> None:
-    assert __version__ == "0.6.0"
+    assert __version__ == "0.6.1"
     # The CLI and the installed distribution must not drift apart.
     assert __version__ == importlib.metadata.version("gg-core")
     assert __version__ in version_string()
