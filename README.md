@@ -97,6 +97,12 @@ newlines, goes through `--stdin` (or `--file PATH`) instead of the argument:
 the shell never sees the text, so nothing is mangled. The 10k limit still
 applies and still refuses rather than truncating.
 
+One caveat, measured rather than assumed: the newlines reach the terminal
+intact, but a single-line agent prompt can join them on submit. `omp` does
+(verified against its session JSONL: a multi-line brief arrives as one line),
+so a brief that depends on line structure should be written as numbered
+sentences, or saved to a file and named in the message for the target to read.
+
 With `--reply-to caller`, the message carries an explicit instruction for the
 target to report back (success or failure) by piping the report through
 `--stdin` (`gg send caller --reply --stdin`), so the caller does not poll and
