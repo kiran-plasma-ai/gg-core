@@ -57,3 +57,9 @@ tasks/
 
 # Private ops (github-manager rule 3)
 .coder/
+
+# Specs and design docs are tracked (everything else *.md stays ignored).
+# These negations must stay last: the *.md rules above are re-listed
+# several times, and the last matching pattern wins.
+!docs/
+!docs/**/*.md
