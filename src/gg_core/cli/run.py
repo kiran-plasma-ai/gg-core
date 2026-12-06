@@ -162,6 +162,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             as_json=args.json,
             recall=args.recall,
             brief=args.brief,
+            no_pane=args.no_pane,
         ),
         "interrupt": lambda: cmd_interrupt(
             args.project, key=args.key, timeout=args.timeout
@@ -1578,6 +1579,56 @@ def _print_logs_header(project: str) -> None:
 MEMORY_SNIPPET_MAX = 160
 #: Escaped control characters inside JSON/tool-output snippets.
 _SNIPPET_ESCAPE_RE = re.compile(r"\\[nrtbf]")
+#: omp/agent session timestamps, e.g. 2026-12-06T13-07-48-935Z.
+_SESSION_ISO_RE = re.compile(
+    r"(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})"
+    r"T(?P<hour>\d{2})-(?P<minute>\d{2})-\d{2}(?:-\d+)?Z"
+)
+#: jcode session files, e.g. session_vole_1796565610772_7c40.jsonl.
+_JCODE_EPOCH_RE = re.compile(r"^session_(?P<name>[^_]+)_(?P<ms>\d{10,13})_")
+
+
+def _hit_label(path: str) -> str:
+    """A compact ``YYYY-MM-DD HH:MM  name`` label, or the full path.
+
+    The timestamp comes from the nearest path component (omp file names or a
+    timestamped session directory); ``name`` is the containing directory, so
+    ``.../-gg-core/2026-...jsonl`` becomes ``gg-core`` and
+    ``.../2026-.../local/2.log`` becomes ``local``. jcode's epoch filename is
+    parsed too; layouts without a parseable timestamp (kimi ``wd_*``) keep the
+    full path. JSON always keeps the original path.
+    """
+    session = Path(path)
+    parts = session.parts
+    for index in range(len(parts) - 1, -1, -1):
+        match = _SESSION_ISO_RE.search(parts[index])
+        if not match:
+            continue
+        if index == len(parts) - 1:
+            # Timestamp in the file name: the containing bucket/project.
+            name = session.parent.name or session.name
+        elif index == len(parts) - 2:
+            # A file directly inside a timestamped session directory: use the
+            # directory above it (e.g. -gg-core), not the long session id.
+            name = Path(*parts[:index]).name or session.parent.name
+        else:
+            # Deeper under a timestamped directory (e.g. .../local/2.log).
+            name = session.parent.name or session.name
+        if name.startswith("-") and len(name) > 1:
+            name = name[1:]
+        return (
+            f"{match['year']}-{match['month']}-{match['day']} "
+            f"{match['hour']}:{match['minute']}  {name}"
+        )
+
+    epoch = _JCODE_EPOCH_RE.match(session.name)
+    if epoch:
+        try:
+            stamp = datetime.fromtimestamp(int(epoch["ms"]) / 1000)
+        except (ValueError, OSError, OverflowError):
+            return path
+        return f"{stamp:%Y-%m-%d %H:%M}  {epoch['name']}"
+    return path
 
 
 def _text_snippet(snippet: str) -> str:
@@ -1606,7 +1657,7 @@ def _print_memory_sections(memory: dict) -> None:
             print("(memory unavailable - see warning)")
         elif hits:
             for hit in hits:
-                print(f"{hit['path']}\t{_text_snippet(hit['snippet'])}")
+                print(f"{_hit_label(hit['path'])}\t{_text_snippet(hit['snippet'])}")
         else:
             print("(no prior-session hits for this project)")
     if "brief" in memory:
@@ -1631,6 +1682,7 @@ def cmd_logs(
     as_json: bool = False,
     recall: str | None = None,
     brief: bool = False,
+    no_pane: bool = False,
 ) -> int:
     """Show session logs using direct tmux capture.
 
@@ -1646,6 +1698,8 @@ def cmd_logs(
         as_json: Emit one JSON object per capture batch instead of text
         recall: Query the memory library for prior sessions of this project
         brief: Append the project-scoped memory brief
+        no_pane: With recall/brief, print only the memory section (no pane,
+            banner, or footer)
     """
     validate_project(project)
     if follow and (recall is not None or brief):
@@ -1656,6 +1710,9 @@ def cmd_logs(
         return 2
     if recall is not None and not recall.strip():
         print("--recall requires a non-empty query", file=sys.stderr)
+        return 2
+    if no_pane and recall is None and not brief:
+        print("--no-pane requires --recall or --brief", file=sys.stderr)
         return 2
 
     memory: dict | None = None
@@ -1685,6 +1742,14 @@ def cmd_logs(
             memory["warnings"] = memory_warnings
         for mem_warning in memory_warnings:
             print(f"warning: {mem_warning}", file=sys.stderr)
+
+    if no_pane:
+        assert memory is not None  # the guard above requires recall/brief
+        if as_json:
+            print(_logs_json(project, [], ts, raw, since=since, memory=memory))
+        else:
+            _print_memory_sections(memory)
+        return 1 if memory_failed else 0
 
     if agent is None:
         agent = resolve_agent(project)

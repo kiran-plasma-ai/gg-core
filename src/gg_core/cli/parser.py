@@ -338,6 +338,14 @@ def create_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Append the memory brief (docs + recent sessions) for the project",
     )
+    logs_parser.add_argument(
+        "--no-pane",
+        action="store_true",
+        help=(
+            "With --recall/--brief, print only the memory section: no pane "
+            "capture, Project banner, or footer"
+        ),
+    )
 
     # wait command
     wait_parser = subparsers.add_parser(

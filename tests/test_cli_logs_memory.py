@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 from gg_core.core.memory import MemoryHit
@@ -173,6 +174,113 @@ class TestRecall:
         captured = capsys.readouterr()
         assert "# Brief: proj" in captured.out
         assert "memory sessions failed" in captured.err
+
+
+class TestNoPane:
+    def test_text_is_memory_only(self, capsys) -> None:
+        with (
+            patch.object(run_mod, "get_pane") as pane,
+            patch.object(run_mod, "resolve_agent") as resolve,
+            patch.object(run_mod, "memory_recall", return_value=([_hit()], None)),
+        ):
+            assert cmd_logs("proj", recall="q", no_pane=True) == 0
+        pane.assert_not_called()
+        resolve.assert_not_called()
+        out = capsys.readouterr().out
+        assert "Prior sessions (memory: q)" in out
+        assert "prior evidence" in out
+        assert "Project:" not in out
+        assert "=" * 10 not in out
+
+    def test_json_has_empty_lines_and_memory(self, capsys) -> None:
+        with (
+            patch.object(run_mod, "get_pane") as pane,
+            patch.object(run_mod, "resolve_agent"),
+            patch.object(run_mod, "memory_recall", return_value=([_hit()], None)),
+        ):
+            assert (
+                cmd_logs("proj", recall="q", no_pane=True, as_json=True, since="1h")
+                == 0
+            )
+        pane.assert_not_called()
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["lines"] == []
+        assert payload["memory"]["recall"][0]["path"] == "/sessions/proj.json"
+        assert payload["since"] == "1h"
+
+    def test_requires_a_memory_flag(self, capsys) -> None:
+        with (
+            patch.object(run_mod, "get_pane") as pane,
+            patch.object(run_mod, "memory_recall") as recall,
+        ):
+            assert cmd_logs("proj", no_pane=True) == 2
+        pane.assert_not_called()
+        recall.assert_not_called()
+        assert "--no-pane requires --recall or --brief" in capsys.readouterr().err
+
+    def test_brief_only_is_allowed(self, capsys) -> None:
+        with (
+            patch.object(run_mod, "get_pane") as pane,
+            patch.object(run_mod, "resolve_agent"),
+            patch.object(run_mod, "memory_brief", return_value=("docs", None)),
+        ):
+            assert cmd_logs("proj", brief=True, no_pane=True) == 0
+        pane.assert_not_called()
+        out = capsys.readouterr().out
+        assert "Memory brief" in out and "docs" in out
+        assert "Project:" not in out
+
+
+class TestHitLabel:
+    def test_omp_session_file(self) -> None:
+        path = (
+            "/home/u/.omp/agent/sessions/-gg-core/2026-12-06T13-07-48-935Z_01a24b.jsonl"
+        )
+        assert run_mod._hit_label(path) == "2026-12-06 13:07  gg-core"
+
+    def test_timestamped_session_directory_uses_bucket(self) -> None:
+        path = (
+            "/home/u/.omp/agent/sessions/-gg-core/"
+            "2026-12-06T13-07-48-935Z_01a24b/ChannelsRecon.jsonl"
+        )
+        assert run_mod._hit_label(path) == "2026-12-06 13:07  gg-core"
+
+    def test_local_log_uses_parent(self) -> None:
+        path = (
+            "/home/u/.omp/agent/sessions/-gg-core/"
+            "2026-12-06T13-07-48-935Z_01a24b/local/2.log"
+        )
+        assert run_mod._hit_label(path) == "2026-12-06 13:07  local"
+
+    def test_jcode_epoch(self) -> None:
+        path = "/home/u/.jcode/sessions/session_vole_1796565610772_7c40.jsonl"
+        expected = datetime.fromtimestamp(1796565610772 / 1000).strftime(
+            "%Y-%m-%d %H:%M"
+        )
+        assert run_mod._hit_label(path) == f"{expected}  vole"
+
+    def test_kimi_layout_falls_back_to_path(self) -> None:
+        path = (
+            "/home/u/.kimi-code/sessions/wd_lazyvim_c91f3771a6a2/"
+            "session_9e84/agents/main/wire.jsonl"
+        )
+        assert run_mod._hit_label(path) == path
+
+    def test_text_uses_label_json_keeps_path(self, capsys) -> None:
+        path = (
+            "/home/u/.omp/agent/sessions/-gg-core/2026-12-06T13-07-48-935Z_01a24b.jsonl"
+        )
+        with (
+            patch.object(run_mod, "get_pane", return_value=None),
+            patch.object(run_mod, "resolve_agent", return_value="generic"),
+            patch.object(
+                run_mod, "memory_recall", return_value=([MemoryHit(path, "s")], None)
+            ),
+        ):
+            assert cmd_logs("proj", recall="q") == 0
+        out = capsys.readouterr().out
+        assert "2026-12-06 13:07  gg-core\ts" in out
+        assert path not in out
 
 
 class TestSnippetText:

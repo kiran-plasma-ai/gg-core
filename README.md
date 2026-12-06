@@ -47,6 +47,7 @@ gg logs myproject
 # Search prior sessions / show docs and recent-session pointers (memory library)
 gg logs myproject --recall "auth token rotation"
 gg logs myproject --brief
+gg logs myproject --recall "auth token rotation" --no-pane   # memory only
 
 # Cancel the running turn, keep the session (Escape for omp, C-c for jcode)
 gg interrupt myproject
@@ -198,6 +199,9 @@ are returned. `--brief` appends the project's memory docs/recent-session
 pointers. Both are pull-only and one-shot: they work even when the session is
 stopped (no pane), appear in `--json` under `memory`, and degrade to a warning
 if the memory library is absent; `--follow` cannot be combined with them.
+`--no-pane` (with either flag) skips the capture, the `Project:` banner and
+the footer, leaving only the memory section; text hit lines use a compact
+`YYYY-MM-DD HH:MM  name` label (the full path stays in `--json`).
 
 **3. Handle the two exits that are not success.**
 
