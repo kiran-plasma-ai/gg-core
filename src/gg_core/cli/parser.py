@@ -27,6 +27,22 @@ def create_parser() -> argparse.ArgumentParser:
     start_parser = subparsers.add_parser(
         "start",
         help="Start a new session",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "one checkout per session (delegation isolation):\n"
+            "  gg sessions run in ~/<project>; the directory is fixed in the\n"
+            "  systemd unit, so a worktree is a separate project name:\n"
+            "\n"
+            "    git -C <repo> worktree add ~/<project>-<branch> <branch>  # or reuse\n"
+            "    gg start <project>-<branch>                              # its own session\n"
+            "\n"
+            "  A `gg start --worktree <branch>` flag needs a unit change (the\n"
+            "  session cwd is hardcoded in gg@.service); not shipped yet.\n"
+            "\n"
+            "other hosts: send/logs/wait/answer/stop are host-local. Run them\n"
+            "  over ssh (ssh <host> 'gg logs <p> 40'), or delegate with\n"
+            "  gg send <p> --reply-to <host>:<caller> so the target reports back.\n"
+        ),
     )
     start_parser.add_argument("project", help="Project name")
     start_parser.add_argument(
@@ -322,6 +338,27 @@ def create_parser() -> argparse.ArgumentParser:
     )
     wait_parser.add_argument(
         "--timeout", type=float, default=None, help="Give up after N seconds"
+    )
+
+    # interrupt command
+    interrupt_parser = subparsers.add_parser(
+        "interrupt",
+        help="Cancel the running turn and keep the session",
+    )
+    interrupt_parser.add_argument("project", help="Project name")
+    interrupt_parser.add_argument(
+        "--key",
+        default=None,
+        help=(
+            "tmux key to send (default: per agent - Escape for omp, C-c for "
+            "jcode; other agents need this flag)"
+        ),
+    )
+    interrupt_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=8.0,
+        help="Seconds to wait for the turn to end (default: 8)",
     )
 
     # attach command

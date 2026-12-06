@@ -44,6 +44,9 @@ gg send myproject "fix the bug"
 # View logs
 gg logs myproject
 
+# Cancel the running turn, keep the session (Escape for omp, C-c for jcode)
+gg interrupt myproject
+
 # List sessions
 gg ps
 
@@ -56,6 +59,25 @@ gg stop myproject
 `gg start` / `gg connect` use the project's last-used agent when the agent
 argument is omitted, so a project started with `dsh` keeps resuming dsh after
 a `gg stop`. An explicit agent still overrides it.
+
+### Isolation and other hosts
+
+A session runs in `~/<project>`, and that directory is fixed in the systemd
+unit, so one checkout per session means one project name per checkout:
+
+```bash
+git -C <repo> worktree add ~/<project>-<branch> <branch>   # create or reuse
+gg start <project>-<branch>                                # its own session
+```
+
+`gg start --worktree <branch>` is not shipped: the session cwd lives in
+`gg@.service`, and changing that needs a unit change. `gg interrupt <project>`
+cancels a running turn and keeps the session (`gg stop` destroys it).
+
+`send`, `logs`, `wait`, `answer` and `stop` are host-local; `gg ps --all` /
+`gg hosts` are the only cluster-wide commands. Run one over ssh
+(`ssh <host> 'gg logs <p> 40'`), or delegate with
+`gg send <p> --reply-to <host>:<caller>` so the target reports back itself.
 
 ### Delegating work to another session
 

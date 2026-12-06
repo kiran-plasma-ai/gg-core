@@ -63,7 +63,7 @@ from ..core.session import (
     stop_session,
 )
 from ..core.status import detect_full_state, get_pending_question
-from ..core.tmux import capture_pane, get_pane, get_tmux
+from ..core.tmux import capture_pane, get_pane, get_tmux, send_keys
 from ..core.validation import validate_agent, validate_project
 from .parser import create_parser
 
@@ -138,6 +138,9 @@ def _dispatch(args: argparse.Namespace) -> int:
             since=args.since,
             follow=args.follow,
             as_json=args.json,
+        ),
+        "interrupt": lambda: cmd_interrupt(
+            args.project, key=args.key, timeout=args.timeout
         ),
         "attach": lambda: cmd_attach(args.project),
         "connect": lambda: cmd_connect(
@@ -1652,6 +1655,64 @@ def cmd_wait(
             )
             return 1
         time.sleep(interval)
+
+
+#: Cancel key per agent, verified by probe (see AGENTS.md "Interrupt"):
+#: omp turns end on Escape, jcode on Ctrl-C, both without losing the session.
+INTERRUPT_KEYS: dict[str, str] = {"omp": "Escape", "jcode": "C-c"}
+#: How long to wait for the cancelled turn to leave WORKING.
+INTERRUPT_VERIFY_TIMEOUT = 8.0
+
+
+def cmd_interrupt(
+    project: str, *, key: str | None = None, timeout: float = INTERRUPT_VERIFY_TIMEOUT
+) -> int:
+    """Cancel the running turn without destroying the session.
+
+    The key is per agent and only shipped where a probe confirmed it leaves
+    the session usable (omp: Escape, jcode: Ctrl-C). Any other agent needs an
+    explicit ``--key``; ``gg stop`` remains the destructive fallback.
+
+    Returns:
+        0 when interrupted (or nothing was running), 1 when the cancel key
+        did not take effect, 2 for an agent without a verified key, 3 when
+        the session does not exist.
+    """
+    validate_project(project)
+    if get_pane(project) is None:
+        print(f"Session not found: {project}", file=sys.stderr)
+        return 3
+    agent = resolve_agent(project)
+    cancel_key = key or INTERRUPT_KEYS.get(agent)
+    if not cancel_key:
+        print(
+            f"no verified cancel key for agent '{agent}'. Pass --key (e.g. "
+            f"'Escape' or 'C-c') to try one; gg stop destroys the session.",
+            file=sys.stderr,
+        )
+        return 2
+
+    state = _safe_full_state(project)
+    if state != SessionState.WORKING:
+        print(f"{project}: {state.value}; nothing to interrupt")
+        return 0
+
+    if not send_keys(project, cancel_key, literal=False):
+        print(f"{project}: could not send '{cancel_key}'", file=sys.stderr)
+        return 1
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(0.5)
+        state = _safe_full_state(project)
+        if state != SessionState.WORKING:
+            print(f"{project}: interrupted ({state.value}, key '{cancel_key}')")
+            return 0
+    print(
+        f"{project}: still working after {timeout:.0f}s; '{cancel_key}' did not "
+        f"cancel the turn (session kept)",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _path_mechanism(home: Path, symlink: Path | None = None) -> tuple[str, list[Path]]:
