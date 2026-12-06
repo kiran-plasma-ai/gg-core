@@ -262,7 +262,11 @@ def create_parser() -> argparse.ArgumentParser:
     )
     logs_parser.add_argument(
         "--since",
-        help="Only capture output newer than this (e.g. 30s, 5m, 2h, 1d)",
+        help=(
+            "Only capture output newer than this (e.g. 30s, 5m, 2h, 1d). An "
+            "alternate-screen TUI has no scrollback, so the window cannot "
+            "narrow the capture there and a warning says so"
+        ),
     )
     logs_parser.add_argument(
         "--follow",
@@ -271,7 +275,12 @@ def create_parser() -> argparse.ArgumentParser:
         help="Stream new output until Ctrl-C",
     )
     logs_parser.add_argument(
-        "--json", action="store_true", help="Emit JSON instead of text"
+        "--json",
+        action="store_true",
+        help=(
+            "Emit JSON instead of text; every line carries a ts (the capture "
+            "time, ts_kind=capture - tmux has no per-line timestamps)"
+        ),
     )
 
     # wait command

@@ -57,12 +57,27 @@ class TestLogsJson:
         assert payload["project"] == "proj"
         assert payload["raw"] is False
         assert [ln["text"] for ln in payload["lines"]] == ["a", ""]
-        assert all(ln["ts"] is None for ln in payload["lines"])
         assert "captured_at" in payload
+        # Regression: a null ts left callers unable to tell old from new.
+        assert all(ln["ts"] for ln in payload["lines"])
+        assert payload["ts_kind"] == "capture"
+        assert all(ln["ts"] == payload["captured_at"] for ln in payload["lines"])
 
     def test_ts_populated_when_requested(self) -> None:
         payload = json.loads(_logs_json("proj", ["a"], ts=True, raw=True))
         assert payload["lines"][0]["ts"] is not None
+
+    def test_since_is_echoed(self) -> None:
+        payload = json.loads(_logs_json("proj", ["a"], ts=False, raw=True, since="10m"))
+        assert payload["since"] == "10m"
+        assert "since" not in json.loads(_logs_json("proj", ["a"], ts=False, raw=True))
+
+    def test_warning_is_carried(self) -> None:
+        payload = json.loads(
+            _logs_json("proj", [], ts=False, raw=True, warning="window did nothing")
+        )
+        assert payload["warning"] == "window did nothing"
+        assert payload["lines"] == []
 
 
 def _mock_pane(captures: list) -> MagicMock:
@@ -212,3 +227,57 @@ class TestCmdLogs:
         payload = json.loads(capsys.readouterr().out)
         assert payload["lines"] == []
         assert "warning" in payload
+
+
+class TestSinceWindowIneffective:
+    """A --since window that cannot narrow the capture must say so."""
+
+    def _pane(self, windowed: list[str], screen: list[str]) -> MagicMock:
+        pane = MagicMock()
+
+        def capture(start=None, **_kwargs):
+            return screen if start is None else windowed
+
+        pane.capture_pane.side_effect = capture
+        return pane
+
+    def test_alternate_screen_warns(self, capsys: pytest.CaptureFixture[str]) -> None:
+        pane = self._pane(["status bar"], ["status bar"])
+        with patch("gg_core.cli.run.get_pane", return_value=pane):
+            assert cmd_logs("proj", since="10m", raw=True) == 0
+        err = capsys.readouterr().err
+        assert "did not narrow" in err
+        assert "not evidence" in err
+
+    def test_json_carries_the_warning(self, capsys: pytest.CaptureFixture[str]) -> None:
+        pane = self._pane(["status bar"], ["status bar"])
+        with patch("gg_core.cli.run.get_pane", return_value=pane):
+            assert cmd_logs("proj", since="10m", raw=True, as_json=True) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert "did not narrow" in payload["warning"]
+        assert payload["since"] == "10m"
+        assert payload["lines"][0]["ts"]
+
+    def test_real_scrollback_does_not_warn(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        pane = self._pane(["old", "new"], ["new"])
+        with patch("gg_core.cli.run.get_pane", return_value=pane):
+            assert cmd_logs("proj", since="10m", raw=True) == 0
+        assert "did not narrow" not in capsys.readouterr().err
+
+    def test_probe_failure_does_not_hide_output(self) -> None:
+        pane = MagicMock()
+        pane.capture_pane.side_effect = [["line"], RuntimeError("boom")]
+        with patch("gg_core.cli.run.get_pane", return_value=pane):
+            assert cmd_logs("proj", since="5m", raw=True) == 0
+
+    def test_since_matching_nothing_warns(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        pane = self._pane([], [])
+        with patch("gg_core.cli.run.get_pane", return_value=pane):
+            assert cmd_logs("proj", since="10m", raw=True) == 0
+        captured = capsys.readouterr()
+        assert "no pane lines newer" in captured.err
+        assert "No output" in captured.out

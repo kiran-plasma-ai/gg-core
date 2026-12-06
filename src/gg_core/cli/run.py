@@ -1275,18 +1275,55 @@ def _logs_json(
     ts: bool,
     raw: bool,
     warning: str | None = None,
+    *,
+    since: str | None = None,
 ) -> str:
-    """Serialize one capture batch as a stable JSON object."""
-    stamp = _ts_now() if ts else None
+    """Serialize one capture batch as a stable JSON object.
+
+    tmux records no per-line timestamps, so ``ts`` is the time of this
+    capture and ``ts_kind`` says so. A null timestamp was useless to a
+    caller that had to decide whether a session had done anything, so the
+    field is always populated (``--ts`` only affects text output).
+    """
+    captured_at = _ts_now()
     payload: dict = {
         "project": project,
-        "captured_at": _ts_now(),
+        "captured_at": captured_at,
         "raw": raw,
-        "lines": [{"text": line, "ts": stamp} for line in visible],
+        "ts_kind": "capture",
+        "lines": [{"text": line, "ts": captured_at} for line in visible],
     }
+    if since is not None:
+        payload["since"] = since
     if warning:
         payload["warning"] = warning
     return json.dumps(payload, ensure_ascii=False)
+
+
+def _since_window_ineffective(pane: object, start: int | str, raw: bool) -> bool:
+    """True when ``--since`` returned the visible screen unchanged.
+
+    A TUI on the alternate screen has no scrollback at all: ``-S -10m``
+    returns exactly the screen, so a caller cannot tell old output from new.
+    Comparing the windowed capture with the plain screen capture detects it
+    without relying on tmux format internals.
+    """
+    try:
+        windowed = (
+            pane.capture_pane(  # type: ignore[attr-defined]
+                start=start, join_wrapped=not raw, escape_sequences=True
+            )
+            or []
+        )
+        screen = (
+            pane.capture_pane(  # type: ignore[attr-defined]
+                join_wrapped=not raw, escape_sequences=True
+            )
+            or []
+        )
+    except Exception:  # noqa: BLE001 - a failed probe must not hide the capture
+        return False
+    return bool(screen) and windowed == screen
 
 
 def _logs_follow(
@@ -1383,7 +1420,7 @@ def cmd_logs(
         if since is not None:
             warning = _since_empty_warning(pane, _since_seconds(since))
         if as_json:
-            print(_logs_json(project, [], ts, raw, warning=warning))
+            print(_logs_json(project, [], ts, raw, warning=warning, since=since))
         else:
             if warning:
                 print(f"warning: {warning}", file=sys.stderr)
@@ -1398,8 +1435,15 @@ def cmd_logs(
             f"all filtered out by cleaning (agent={agent}); "
             f"try --raw or -a <agent>"
         )
+    elif since is not None and _since_window_ineffective(pane, start, raw):
+        warning = (
+            f"--since {since} did not narrow the capture: this pane has no "
+            f"scrollback in that window (alternate-screen TUI or in-place "
+            f"redraws), so the visible screen is returned unfiltered. A line "
+            f"here is not evidence that it is newer than {since}."
+        )
     if as_json:
-        print(_logs_json(project, visible, ts, raw, warning=warning))
+        print(_logs_json(project, visible, ts, raw, warning=warning, since=since))
         return 0
     if warning:
         print(f"warning: {warning}", file=sys.stderr)
