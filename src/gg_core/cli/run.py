@@ -594,8 +594,10 @@ def _callback_instruction(caller: str) -> str:
     """Instruction appended to a delegated message: report back, no polling."""
     return (
         f"When done or failed, report back to {caller} with: "
-        f'gg send {caller} --reply "<report: outcome, commit range, blockers>". '
-        f"Send the report whether the task succeeded or failed (say so in it). "
+        f'gg send {caller} --reply "<the Report line from this brief, '
+        f'plus DONE or BLOCKED and the evidence>". '
+        f"Send the report whether the task succeeded or failed (say which). "
+        f"Keep it short: gg refuses messages over 10k characters. "
         f"Do not poll or read the harness for the result; send the report "
         f"and stop."
     )

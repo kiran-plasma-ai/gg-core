@@ -303,6 +303,8 @@ class TestReplyTo:
         assert "report back" in message
         assert "Do not poll" in message
         assert "succeeded or failed" in message
+        assert "Report line from this brief" in message
+        assert "10k" in message
 
     def test_no_callback_without_flag(self, queue_env) -> None:
         with (
