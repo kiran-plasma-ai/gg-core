@@ -67,7 +67,10 @@ from ..core.tmux import capture_pane, get_pane, get_tmux, send_keys
 from ..core.validation import validate_agent, validate_project
 from ..core.worktree import (
     WorktreeRecord,
+    clear_worktree_record,
     ensure_worktree,
+    prune_repo,
+    recorded_session_dir,
     recorded_worktree,
     stale_records,
     worktree_dirty,
@@ -215,6 +218,10 @@ def _prepare_worktree(project: str, branch: str | None) -> WorktreeRecord | None
     """Create or reuse the project's worktree for a ``--worktree`` start."""
     if branch is None:
         return None
+    # Fail before creating anything: a session that is already running owns
+    # the checkout, so a second start must not touch the worktree at all.
+    if get_tmux().has_session(project):
+        raise SessionExists(f"Session already running: {project}")
     record = ensure_worktree(project, branch)
     print(f"worktree: {record.path} (branch {record.branch})")
     return record
@@ -263,14 +270,23 @@ def cmd_stop(
     stale registrations are pruned. The branch is always kept.
     """
     validate_project(project)
+    if force and not remove_worktree:
+        print(
+            "error: --force only applies with --remove-worktree",
+            file=sys.stderr,
+        )
+        return 2
     record = recorded_worktree(project)
     running = get_pane(project) is not None
 
     if remove_worktree and record is not None and not force and worktree_dirty(record):
+        consequence = (
+            "the session was not stopped" if running else "nothing was removed"
+        )
         raise SessionError(
             f"{record.path} has uncommitted or untracked changes; refusing "
-            f"to remove it (the session was not stopped). Commit/stash "
-            f"them, or pass --force."
+            f"to remove it ({consequence}). Commit/stash them, or pass "
+            f"--force."
         )
 
     if running:
@@ -387,7 +403,7 @@ def cmd_restart(
         pending.append((project, agent))
     for project, agent in pending:
         try:
-            start_session(project, agent)
+            start_session(project, agent, session_dir=recorded_session_dir(project))
         except SessionExists:
             # A parallel gg restart/start beat us to it: the session is up
             # on a fresh process either way, which is the point of a restart.
@@ -477,7 +493,16 @@ def _ps_rows(sessions: list[str]) -> list[dict]:
         }
         record = recorded_worktree(name)
         if record is not None:
-            row["worktree"] = {"path": record.path, "branch": record.branch}
+            # The record outlives a plain start (the drop-in is removed, the
+            # record is not), so only claim it when the pane really runs there.
+            active = bool(cwd) and os.path.realpath(str(cwd)) == os.path.realpath(
+                record.path
+            )
+            row["worktree"] = {
+                "path": record.path,
+                "branch": record.branch,
+                "active": active,
+            }
         rows.append(row)
     return rows
 
@@ -1629,7 +1654,13 @@ def cmd_connect(
         elif yolo:
             mode_str = " [yolo]"
         record = _prepare_worktree(project, worktree)
-        session_dir = Path(record.path) if record is not None else None
+        if record is not None:
+            session_dir: Path | None = Path(record.path)
+        else:
+            # connect means "this project's session": resume the worktree the
+            # project was last started in rather than silently switching
+            # checkouts. A plain `gg start` stays on ~/<project>.
+            session_dir = recorded_session_dir(project)
         print(
             f"Starting session '{project}' with {resolved_agent}{model_str}{mode_str}..."
         )
@@ -2020,10 +2051,16 @@ def cmd_doctor(fix: bool = False) -> int:
     else:
         for project, record, reason in stale:
             print(f"✗ worktree {project}: {reason} ({record.path})")
-            issues.append(
-                f"stale worktree record for {project} ({reason}); "
-                f"git worktree prune in {record.repo}"
-            )
+            if fix:
+                prune_repo(Path(record.repo))
+                clear_worktree_record(project)
+                fixes.append(f"pruned stale worktree record for {project}")
+                print("  → Fixed: pruned the stale registration")
+            else:
+                issues.append(
+                    f"stale worktree record for {project} ({reason}); "
+                    f"run gg doctor --fix or git worktree prune in {record.repo}"
+                )
 
     # Summary
     print("=" * 50)

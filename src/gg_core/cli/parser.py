@@ -418,7 +418,11 @@ def create_parser() -> argparse.ArgumentParser:
         "--worktree",
         metavar="BRANCH",
         default=None,
-        help="Start in a linked git worktree of ~/<project> (created or reused)",
+        help=(
+            "Start in a linked git worktree of ~/<project> (created or "
+            "reused). Without it, connect resumes the project's recorded "
+            "worktree if it still exists"
+        ),
     )
     connect_parser.add_argument(
         "--auto",

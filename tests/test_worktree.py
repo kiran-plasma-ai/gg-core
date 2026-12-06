@@ -6,6 +6,7 @@ import importlib
 import json
 import subprocess
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -187,6 +188,12 @@ class TestClaudeStartAndStop:
             calls.update(kwargs)
 
         monkeypatch.setattr(run_mod, "start_session", fake_start)
+        # Never let the guard see a real tmux session named like the fixture.
+        monkeypatch.setattr(
+            run_mod,
+            "get_tmux",
+            lambda: MagicMock(has_session=lambda name: False),
+        )
         assert run_mod.cmd_start(project, "omp", worktree=worktree) == 0
         return calls
 
@@ -197,8 +204,14 @@ class TestClaudeStartAndStop:
         assert "worktree:" in capsys.readouterr().out
 
     def test_start_without_worktree_is_unchanged(self, env, monkeypatch) -> None:
-        monkeypatch.setattr(run_mod, "start_session", lambda *a, **k: None)
+        seen: dict = {}
+        monkeypatch.setattr(
+            run_mod,
+            "start_session",
+            lambda p, a, **kwargs: seen.update(kwargs),
+        )
         assert run_mod.cmd_start("proj", "omp") == 0
+        assert seen["session_dir"] is None
 
     def test_start_is_idempotent_after_stop(self, env, monkeypatch, capsys) -> None:
         _make_repo(env / "home" / "proj")
@@ -279,7 +292,7 @@ class TestDropIn:
         from gg_core.core import session as session_mod
 
         path = session_mod.session_dir_dropin("proj")
-        assert path.name == "worktree.conf"
+        assert path.name == "gg-worktree.conf"
         assert "gg@proj.service.d" in str(path)
 
 
@@ -294,4 +307,217 @@ class TestPsShowsWorktree:
         monkeypatch.setattr(run_mod, "_session_metadata", lambda p: (1, 2, record.path))
         monkeypatch.setattr(run_mod, "resolve_agent", lambda p: "omp")
         rows = run_mod._ps_rows(["proj"])
-        assert rows[0]["worktree"] == {"path": record.path, "branch": "feat/x"}
+        assert rows[0]["worktree"] == {
+            "path": record.path,
+            "branch": "feat/x",
+            "active": True,
+        }
+
+    def test_ps_marks_a_record_the_pane_is_not_using(self, env, monkeypatch) -> None:
+        """A plain start after a worktree session leaves a record but runs in the repo."""
+        _make_repo(env / "home" / "proj")
+        record = wt.ensure_worktree("proj", "feat/x")
+        monkeypatch.setattr(
+            run_mod, "_session_metadata", lambda p: (1, 2, str(env / "home" / "proj"))
+        )
+        rows = run_mod._ps_rows(["proj"])
+        assert rows[0]["worktree"]["active"] is False
+        assert rows[0]["worktree"]["path"] == record.path
+
+class TestSessionContinuity:
+    """Restart and connect must not silently move a session out of its worktree."""
+
+    def test_restart_keeps_the_worktree(self, env, monkeypatch) -> None:
+        _make_repo(env / "home" / "proj")
+        record = wt.ensure_worktree("proj", "feat/x")
+        seen: dict = {}
+
+        def fake_prepare(project, timeout, force):
+            return "omp"
+
+        def fake_start(project, agent, session_dir=None):
+            seen["dir"] = session_dir
+
+        monkeypatch.setattr(run_mod, "prepare_restart", fake_prepare)
+        monkeypatch.setattr(run_mod, "start_session", fake_start)
+        assert run_mod.cmd_restart(["proj"]) == 0
+        assert seen["dir"] == Path(record.path)
+
+    def test_restart_without_record_passes_none(self, env, monkeypatch) -> None:
+        seen: dict = {}
+        monkeypatch.setattr(run_mod, "prepare_restart", lambda p, timeout, force: "omp")
+        monkeypatch.setattr(
+            run_mod,
+            "start_session",
+            lambda p, a, session_dir=None: seen.update(dir=session_dir),
+        )
+        assert run_mod.cmd_restart(["proj"]) == 0
+        assert seen["dir"] is None
+
+    def test_connect_resumes_the_recorded_worktree(self, env, monkeypatch) -> None:
+        _make_repo(env / "home" / "proj")
+        record = wt.ensure_worktree("proj", "feat/x")
+        seen: dict = {}
+
+        def fake_start(project, agent, **kwargs):
+            seen.update(kwargs)
+
+        monkeypatch.setattr(run_mod, "list_sessions", lambda: [])
+        monkeypatch.setattr(run_mod, "start_session", fake_start)
+        monkeypatch.setattr(run_mod, "_attach_to_session", lambda p: None)
+        assert run_mod.cmd_connect("proj", "omp") == 0
+        assert seen["session_dir"] == Path(record.path)
+
+    def test_start_does_not_touch_a_running_sessions_worktree(
+        self, env, monkeypatch
+    ) -> None:
+        from gg_core import SessionExists
+
+        _make_repo(env / "home" / "proj")
+        monkeypatch.setattr(run_mod, "get_tmux", lambda: type("T", (), {"has_session": lambda self, p: True})())
+        with pytest.raises(SessionExists):
+            run_mod.cmd_start("proj", "omp", worktree="feat/x")
+        assert not wt.worktree_path("proj", "feat/x").exists()
+
+class TestDropInLifecycle:
+    """start_session writes the drop-in, a plain start removes it, stop clears it."""
+
+    def _start(self, env, monkeypatch, session_dir):
+        from gg_core.core import session as session_mod
+
+        tmux = MagicMock()
+        tmux.has_session.side_effect = [False, True, True, True]
+        with (
+            __import__("unittest").mock.patch.object(
+                session_mod, "get_tmux", return_value=tmux
+            ),
+            __import__("unittest").mock.patch.object(
+                session_mod, "run_cmd", return_value=(True, "", "")
+            ),
+            __import__("unittest").mock.patch.object(
+                session_mod, "wait_for", return_value=True
+            ),
+            __import__("unittest").mock.patch.object(session_mod.time, "sleep"),
+        ):
+            session_mod.start_session("proj", "omp", session_dir=session_dir)
+
+    def test_worktree_start_writes_drop_in(self, env, monkeypatch) -> None:
+        from gg_core.core import session as session_mod
+
+        target = env / "wt"
+        target.mkdir()
+        self._start(env, monkeypatch, target)
+        dropin = session_mod.session_dir_dropin("proj")
+        assert dropin.exists()
+        assert f"GG_SESSION_DIR={target}" in dropin.read_text()
+
+    def test_plain_start_removes_a_stale_drop_in(self, env, monkeypatch) -> None:
+        from gg_core.core import session as session_mod
+
+        dropin = session_mod.session_dir_dropin("proj")
+        dropin.parent.mkdir(parents=True, exist_ok=True)
+        dropin.write_text("[Service]\nEnvironment=GG_SESSION_DIR=/tmp/stale\n")
+        self._start(env, monkeypatch, None)
+        assert not dropin.exists()
+
+    def test_stop_clears_the_drop_in_and_reloads(self, env, monkeypatch) -> None:
+        from unittest.mock import MagicMock
+
+        from gg_core.core import session as session_mod
+
+        dropin = session_mod.session_dir_dropin("proj")
+        dropin.parent.mkdir(parents=True, exist_ok=True)
+        dropin.write_text("[Service]\nEnvironment=GG_SESSION_DIR=/tmp/x\n")
+        calls: list = []
+
+        def fake_run_cmd(cmd, **kwargs):
+            calls.append(cmd)
+            return (True, "", "")
+
+        tmux = MagicMock()
+        tmux.has_session.return_value = True
+        with (
+            patch.object(session_mod, "get_tmux", return_value=tmux),
+            patch.object(session_mod, "run_cmd", fake_run_cmd),
+        ):
+            session_mod.stop_session("proj")
+        assert not dropin.exists()
+        assert any("daemon-reload" in " ".join(c) for c in calls)
+
+    def test_user_drop_in_is_not_deleted(self, env, monkeypatch) -> None:
+        """Only gg's own file is removed; a user drop-in survives."""
+        from gg_core.core import session as session_mod
+
+        user_dropin = (
+            session_mod.session_dir_dropin("proj").parent / "user-worktree.conf"
+        )
+        user_dropin.parent.mkdir(parents=True, exist_ok=True)
+        user_dropin.write_text("[Service]\nEnvironment=GG_SESSION_DIR=/srv/user\n")
+        self._start(env, monkeypatch, None)
+        assert user_dropin.exists()
+
+
+class TestReviewRegressions:
+    def test_recorded_session_dir(self, env) -> None:
+        _make_repo(env / "home" / "proj")
+        assert wt.recorded_session_dir("proj") is None
+        record = wt.ensure_worktree("proj", "feat/x")
+        assert wt.recorded_session_dir("proj") == Path(record.path)
+        subprocess.run(["rm", "-rf", record.path], check=True)
+        assert wt.recorded_session_dir("proj") is None
+
+    def test_stale_registration_is_pruned_and_recreated(self, env) -> None:
+        """A deleted directory that git still registers must not block a start."""
+        _make_repo(env / "home" / "proj")
+        record = wt.ensure_worktree("proj", "feat/x")
+        subprocess.run(["rm", "-rf", record.path], check=True)
+        again = wt.ensure_worktree("proj", "feat/x")
+        assert Path(again.path).is_dir()
+
+    def test_detached_worktree_is_reused_for_the_same_commit(self, env) -> None:
+        repo = _make_repo(env / "home" / "proj")
+        sha = _git("rev-parse", "HEAD", cwd=repo)
+        first = wt.ensure_worktree("proj", sha)
+        second = wt.ensure_worktree("proj", sha)
+        assert second.path == first.path
+
+    def test_detached_worktree_is_not_reused_for_a_branch(self, env) -> None:
+        """The detached checkout at a path is not silently adopted as a branch."""
+        repo = _make_repo(env / "home" / "proj")
+        sha = _git("rev-parse", "HEAD", cwd=repo)
+        first = wt.ensure_worktree("proj", sha)
+        # A different branch name maps to a different path, so nothing is
+        # adopted: the requested branch gets its own checkout.
+        second = wt.ensure_worktree("proj", "feature")
+        assert second.path != first.path
+        assert second.branch == "feature"
+
+    def test_empty_parent_directories_are_removed(self, env) -> None:
+        _make_repo(env / "home" / "proj")
+        record = wt.ensure_worktree("proj", "feat/x")
+        wt.remove_worktree(record)
+        assert not (env / "worktrees" / "proj").exists()
+
+    def test_force_without_remove_worktree_is_a_usage_error(
+        self, env, capsys
+    ) -> None:
+        assert run_mod.cmd_stop("proj", force=True) == 2
+        assert "--force only applies" in capsys.readouterr().err
+
+    def test_doctor_reports_and_fixes_stale_records(self, env, monkeypatch) -> None:
+        _make_repo(env / "home" / "proj")
+        record = wt.ensure_worktree("proj", "feat/x")
+        subprocess.run(["rm", "-rf", record.path], check=True)
+        monkeypatch.setattr(run_mod, "DATA_DIR", env / "data")
+        monkeypatch.setattr(run_mod, "shutil", __import__("shutil"))
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = run_mod.cmd_doctor(fix=True)
+        out = buf.getvalue()
+        assert "worktree proj" in out
+        assert "Fixed: pruned the stale registration" in out
+        assert wt.recorded_worktree("proj") is None
+        assert code in (0, 1)

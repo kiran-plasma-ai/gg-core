@@ -587,7 +587,7 @@ def start_session(
         (override_dir / "agent.conf").write_text(
             f"[Service]\nEnvironment=AGENT_CMD={shlex.quote(agent_cmd)}\n"
         )
-        worktree_conf = override_dir / "worktree.conf"
+        worktree_conf = override_dir / "gg-worktree.conf"
         if session_dir is not None:
             worktree_conf.write_text(
                 "[Service]\n"
@@ -676,21 +676,44 @@ def start_session(
 
 
 def session_dir_dropin(project: str) -> Path:
-    """Path of the per-service drop-in that sets ``GG_SESSION_DIR``."""
+    """Path of the gg-owned drop-in that sets ``GG_SESSION_DIR``.
+
+    The name is gg-specific (``gg-worktree.conf``) so a user-authored drop-in
+    in the same directory is never deleted by a plain start or a stop.
+    """
     service = SYSTEMD_SERVICE_TEMPLATE.format(project=project)
     return (
-        Path.home() / ".config" / "systemd" / "user" / f"{service}.d" / "worktree.conf"
+        Path.home()
+        / ".config"
+        / "systemd"
+        / "user"
+        / f"{service}.d"
+        / "gg-worktree.conf"
     )
 
 
 def _clear_session_dir_dropin(project: str) -> None:
-    """Remove the worktree drop-in so a plain start uses ``~/<project>``."""
+    """Remove gg's worktree drop-in and reload so systemd forgets it.
+
+    Raises:
+        SessionError: the file could not be removed, in which case a later
+            start would silently keep running in the old checkout
+    """
+    path = session_dir_dropin(project)
+    if not path.exists():
+        return
     try:
-        path = session_dir_dropin(project)
-        if path.exists():
-            path.unlink()
-    except OSError:
-        logger.debug("could not remove worktree drop-in for %s", project)
+        path.unlink()
+    except OSError as e:
+        raise SessionError(
+            f"cannot remove {path}: {e}. A later start would keep using the "
+            f"worktree; remove the file manually."
+        ) from e
+    run_cmd(
+        ["systemctl", "--user", "daemon-reload"],
+        timeout=TIMEOUT_SYSTEMD,
+        check=False,
+    )
 
 
 def stop_session(project: str) -> None:
@@ -825,6 +848,13 @@ def prepare_restart(
     return agent
 
 
+def _recorded_session_dir(project: str) -> Path | None:
+    """The worktree a project was last started in, when it still exists."""
+    from .worktree import recorded_session_dir
+
+    return recorded_session_dir(project)
+
+
 def restart_session(
     project: str,
     *,
@@ -856,7 +886,7 @@ def restart_session(
     agent = prepare_restart(project, timeout=timeout, force=force)
     if agent is None:
         return False
-    start_session(project, agent)
+    start_session(project, agent, session_dir=_recorded_session_dir(project))
     return True
 
 

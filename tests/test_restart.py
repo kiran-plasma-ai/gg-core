@@ -64,7 +64,9 @@ class TestRestartSession:
 
         assert restart_session("proj") is True
         fake_session["stop_session"].assert_called_once_with("proj")
-        fake_session["start_session"].assert_called_once_with("proj", "omp")
+        fake_session["start_session"].assert_called_once_with(
+            "proj", "omp", session_dir=None
+        )
 
     def test_waits_while_working_then_restarts(
         self, fake_session: dict[str, MagicMock], monkeypatch: pytest.MonkeyPatch
@@ -81,7 +83,9 @@ class TestRestartSession:
         assert restart_session("proj", timeout=10.0) is True
         assert fake_session["detect_state"].call_count == 3
         fake_session["stop_session"].assert_called_once_with("proj")
-        fake_session["start_session"].assert_called_once_with("proj", "kimi")
+        fake_session["start_session"].assert_called_once_with(
+            "proj", "kimi", session_dir=None
+        )
 
     def test_times_out_and_skips_working_session(
         self, fake_session: dict[str, MagicMock], monkeypatch: pytest.MonkeyPatch
@@ -101,7 +105,11 @@ class TestRestartSession:
         assert restart_session("proj", force=True) is True
         fake_session["detect_state"].assert_not_called()
         fake_session["stop_session"].assert_called_once_with("proj")
-        fake_session["start_session"].assert_called_once_with("proj", fake_session["resolve_agent"].return_value)
+        fake_session["start_session"].assert_called_once_with(
+            "proj",
+            fake_session["resolve_agent"].return_value,
+            session_dir=None,
+        )
 
     def test_not_running_session_is_started(
         self, fake_session: dict[str, MagicMock]
@@ -111,7 +119,9 @@ class TestRestartSession:
 
         assert restart_session("proj") is True
         fake_session["stop_session"].assert_not_called()
-        fake_session["start_session"].assert_called_once_with("proj", "dsh")
+        fake_session["start_session"].assert_called_once_with(
+            "proj", "dsh", session_dir=None
+        )
 
     def test_negative_timeout_rejected(self, fake_session: dict[str, MagicMock]) -> None:
         from gg_core._errors import ValidationError
@@ -134,7 +144,9 @@ class TestRestartSession:
         ]
 
         assert restart_session("proj", timeout=60.0) is True
-        fake_session["start_session"].assert_called_once_with("proj", "omp")
+        fake_session["start_session"].assert_called_once_with(
+            "proj", "omp", session_dir=None
+        )
 
     def test_stop_sessionnotfound_treated_as_stopped(
         self, fake_session: dict[str, MagicMock]
@@ -179,7 +191,7 @@ class TestRestartCommand:
         monkeypatch.setattr(
             run_mod,
             "start_session",
-            lambda project, agent: events["starts"].append(project),
+            lambda project, agent, session_dir=None: events["starts"].append(project),
         )
         return events
 
@@ -205,7 +217,7 @@ class TestRestartCommand:
             order.append(f"prepare:{project}")
             return "omp"
 
-        def tracking_start(project, agent):
+        def tracking_start(project, agent, session_dir=None):
             order.append(f"start:{project}")
 
         monkeypatch.setattr(run_mod, "prepare_restart", tracking_prepare)
@@ -271,7 +283,11 @@ class TestRestartCommand:
             return "omp"
 
         monkeypatch.setattr(run_mod, "prepare_restart", fake_prepare)
-        monkeypatch.setattr(run_mod, "start_session", lambda project, agent: None)
+        monkeypatch.setattr(
+            run_mod,
+            "start_session",
+            lambda project, agent, session_dir=None: None,
+        )
         assert self._cmd()(["a"]) == 0
         assert seen["timeout"] == RESTART_WAIT_TIMEOUT
 
@@ -285,7 +301,11 @@ class TestRestartCommand:
             return "omp"
 
         monkeypatch.setattr(run_mod, "prepare_restart", fake_prepare)
-        monkeypatch.setattr(run_mod, "start_session", lambda project, agent: None)
+        monkeypatch.setattr(
+            run_mod,
+            "start_session",
+            lambda project, agent, session_dir=None: None,
+        )
         assert self._cmd()(["a"], timeout=30.0) == 0
         assert seen["timeout"] == 30.0
 
@@ -302,7 +322,7 @@ class TestRestartCommand:
         monkeypatch.setattr(
             run_mod,
             "start_session",
-            lambda project, agent: events["starts"].append(project),
+            lambda project, agent, session_dir=None: events["starts"].append(project),
         )
 
         assert self._cmd()(["web", "web"]) == 0
@@ -314,7 +334,7 @@ class TestRestartCommand:
         """A parallel restart winning the start race must not fail the batch."""
         from gg_core._errors import SessionExists
 
-        def fake_start(project, agent):
+        def fake_start(project, agent, session_dir=None):
             raise SessionExists(f"Session already running: {project}")
 
         monkeypatch.setattr(run_mod, "prepare_restart", lambda p, timeout, force: "omp")
