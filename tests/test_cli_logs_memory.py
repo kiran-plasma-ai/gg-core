@@ -340,6 +340,88 @@ def test_recall_help_names_package_cap_and_no_pane() -> None:
     assert "--no-pane" in RECALL_HELP and "exits 1" in RECALL_HELP
 
 
+class TestKimiStateLabel:
+    """kimi sessions store their state.json without a timestamp in the path."""
+
+    @staticmethod
+    def _state(
+        tmp_path,
+        *,
+        bucket: str = "wd_my-proj_abcdef123456",
+        updated=None,
+        created=None,
+        raw: str | None = None,
+        exists: bool = True,
+    ):
+        session = (
+            tmp_path / ".kimi-code" / "sessions" / bucket / "session_abc" / "state.json"
+        )
+        session.parent.mkdir(parents=True)
+        if exists:
+            if raw is not None:
+                session.write_text(raw, encoding="utf-8")
+            else:
+                data = {}
+                if updated is not None:
+                    data["updatedAt"] = updated
+                if created is not None:
+                    data["createdAt"] = created
+                session.write_text(json.dumps(data), encoding="utf-8")
+        return session
+
+    def test_updated_at_wins(self, tmp_path) -> None:
+        updated = 1796565610772
+        created = 1796000000000
+        path = self._state(tmp_path, updated=updated, created=created)
+        stamp = datetime.fromtimestamp(updated / 1000).strftime("%Y-%m-%d %H:%M")
+        assert run_mod._hit_label(str(path)) == f"{stamp}  my-proj"
+
+    def test_created_at_fallback(self, tmp_path) -> None:
+        created = 1796000000000
+        path = self._state(tmp_path, created=created)
+        stamp = datetime.fromtimestamp(created / 1000).strftime("%Y-%m-%d %H:%M")
+        assert run_mod._hit_label(str(path)) == f"{stamp}  my-proj"
+
+    def test_iso_updated_at_is_supported(self, tmp_path) -> None:
+        # Local kimi builds write ISO strings even though the gateway uses ms.
+        updated = "2026-06-09T20:28:56.934Z"
+        path = self._state(tmp_path, updated=updated)
+        stamp = datetime.fromisoformat(updated.replace("Z", "+00:00")).astimezone()
+        assert run_mod._hit_label(str(path)) == (f"{stamp:%Y-%m-%d %H:%M}  my-proj")
+
+    def test_malformed_json_falls_back_to_path(self, tmp_path) -> None:
+        path = self._state(tmp_path, raw="{not json")
+        assert run_mod._hit_label(str(path)) == str(path)
+
+    def test_missing_state_falls_back_to_path(self, tmp_path) -> None:
+        path = self._state(tmp_path, exists=False)
+        assert run_mod._hit_label(str(path)) == str(path)
+
+    def test_unparseable_bucket_falls_back_to_path(self, tmp_path) -> None:
+        path = self._state(
+            tmp_path,
+            bucket="wd_myproj",
+            created=1796000000000,
+        )
+        assert run_mod._hit_label(str(path)) == str(path)
+
+    def test_json_keeps_the_full_path(self, tmp_path, capsys) -> None:
+        updated = 1796565610772
+        path = self._state(tmp_path, updated=updated)
+        with (
+            patch.object(run_mod, "get_pane", return_value=None),
+            patch.object(run_mod, "resolve_agent", return_value="generic"),
+            patch.object(
+                run_mod,
+                "memory_recall",
+                return_value=([MemoryHit(str(path), "s")], None),
+            ),
+        ):
+            assert cmd_logs("proj", recall="q", no_pane=True, as_json=True) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["memory"]["recall"][0]["path"] == str(path)
+
+
 class TestHitLabel:
     def test_omp_session_file(self) -> None:
         path = (

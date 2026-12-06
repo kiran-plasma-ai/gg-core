@@ -1586,6 +1586,70 @@ _SESSION_ISO_RE = re.compile(
 )
 #: jcode session files, e.g. session_vole_1796565610772_7c40.jsonl.
 _JCODE_EPOCH_RE = re.compile(r"^session_(?P<name>[^_]+)_(?P<ms>\d{10,13})_")
+#: kimi workspace buckets, e.g. wd_gg-voice_b684af0ced28.
+_KIMI_BUCKET_RE = re.compile(r"^wd_(?P<name>.+)_(?P<hash>[0-9a-f]{12})$")
+
+
+def _kimi_timestamp(value: object) -> datetime | None:
+    """A state timestamp as local time: epoch ms or an ISO string."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.fromtimestamp(float(value) / 1000)
+        except (ValueError, OSError, OverflowError):
+            return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.isdigit():
+            try:
+                return datetime.fromtimestamp(int(text) / 1000)
+            except (ValueError, OSError, OverflowError):
+                return None
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone()
+        except ValueError:
+            return None
+    return None
+
+
+def _kimi_state_label(session: Path) -> str | None:
+    """Label a kimi ``state.json`` from its updatedAt/createdAt timestamp.
+
+    Only the documented layout ``.../.kimi-code/sessions/wd_<project>_<hash>/
+    session_<id>/state.json`` is read. Missing, unreadable, malformed, or
+    timestamp-less JSON returns None so the caller keeps the path label.
+    """
+    if session.name != "state.json":
+        return None
+
+    parts = session.parts
+    for index, part in enumerate(parts):
+        match = _KIMI_BUCKET_RE.match(part)
+        if not match:
+            continue
+        if (
+            index < 2
+            or parts[index - 1] != "sessions"
+            or parts[index - 2] != ".kimi-code"
+            or index + 1 >= len(parts)
+            or not parts[index + 1].startswith("session_")
+        ):
+            continue
+        try:
+            data = json.loads(session.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        for key in ("updatedAt", "createdAt"):
+            stamp = _kimi_timestamp(data.get(key))
+            if stamp is not None:
+                return f"{stamp:%Y-%m-%d %H:%M}  {match['name']}"
+        return None
+    return None
 
 
 def _hit_label(path: str) -> str:
@@ -1620,6 +1684,10 @@ def _hit_label(path: str) -> str:
             f"{match['year']}-{match['month']}-{match['day']} "
             f"{match['hour']}:{match['minute']}  {name}"
         )
+
+    kimi = _kimi_state_label(session)
+    if kimi is not None:
+        return kimi
 
     epoch = _JCODE_EPOCH_RE.match(session.name)
     if epoch:
