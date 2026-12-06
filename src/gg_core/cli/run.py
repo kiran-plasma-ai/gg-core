@@ -1615,6 +1615,58 @@ def _kimi_timestamp(value: object) -> datetime | None:
     return None
 
 
+#: Only the head of a kimi log is scanned; the first timestamp is at the top.
+_KIMI_LOG_PREFIX = 64 * 1024
+_KIMI_LOG_ISO_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})"
+)
+
+
+def _kimi_log_label(session: Path) -> str | None:
+    """Label a kimi ``.../session_<id>/logs/*.log`` from its first ISO time.
+
+    Reads at most 64 KiB. Missing/unreadable/timestamp-less logs fall back to
+    the sibling ``state.json`` when possible, then to the caller's path label.
+    Only the documented ``.kimi-code/sessions/wd_<project>_<hash>/session_<id>/
+    logs/*.log`` layout is read.
+    """
+    if session.suffix != ".log" or session.parent.name != "logs":
+        return None
+
+    parts = session.parts
+    for index, part in enumerate(parts):
+        match = _KIMI_BUCKET_RE.match(part)
+        if not match:
+            continue
+        if (
+            index < 2
+            or parts[index - 1] != "sessions"
+            or parts[index - 2] != ".kimi-code"
+            or index + 2 >= len(parts)
+            or not parts[index + 1].startswith("session_")
+            or parts[index + 2] != "logs"
+        ):
+            continue
+
+        try:
+            with session.open("rb") as handle:
+                prefix = handle.read(_KIMI_LOG_PREFIX)
+        except OSError:
+            prefix = b""
+
+        if prefix:
+            text = prefix.decode("utf-8", "replace")
+            found = _KIMI_LOG_ISO_RE.search(text)
+            if found is not None:
+                stamp = _kimi_timestamp(found.group(0))
+                if stamp is not None:
+                    return f"{stamp:%Y-%m-%d %H:%M}  {match['name']}"
+
+        # No usable log timestamp: the session state may still have one.
+        return _kimi_state_label(session.parent.parent / "state.json")
+    return None
+
+
 def _kimi_state_label(session: Path) -> str | None:
     """Label a kimi ``state.json`` from its updatedAt/createdAt timestamp.
 
@@ -1686,6 +1738,8 @@ def _hit_label(path: str) -> str:
         )
 
     kimi = _kimi_state_label(session)
+    if kimi is None:
+        kimi = _kimi_log_label(session)
     if kimi is not None:
         return kimi
 

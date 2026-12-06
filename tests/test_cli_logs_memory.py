@@ -422,6 +422,69 @@ class TestKimiStateLabel:
         assert payload["memory"]["recall"][0]["path"] == str(path)
 
 
+class TestKimiLogLabel:
+    """kimi session logs carry their first timestamp in the file body."""
+
+    @staticmethod
+    def _log(
+        tmp_path,
+        *,
+        content: str | None = None,
+        exists: bool = True,
+        bucket: str = "wd_my-proj_abcdef123456",
+        state_created: int | None = None,
+        state_raw: str | None = None,
+    ):
+        session = tmp_path / ".kimi-code" / "sessions" / bucket / "session_abc"
+        logs = session / "logs"
+        logs.mkdir(parents=True)
+        log = logs / "kimi-code.log"
+        if exists:
+            log.write_text(content or "", encoding="utf-8")
+        if state_created is not None or state_raw is not None:
+            state = session / "state.json"
+            if state_raw is not None:
+                state.write_text(state_raw, encoding="utf-8")
+            else:
+                state.write_text(
+                    json.dumps({"createdAt": state_created}), encoding="utf-8"
+                )
+        return log
+
+    def test_first_iso_timestamp_is_labelled(self, tmp_path) -> None:
+        ts = "2026-06-09T21:04:37.293Z"
+        log = self._log(tmp_path, content=f"{ts} INFO hello\nmore\n")
+        stamp = datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone()
+        assert run_mod._hit_label(str(log)) == f"{stamp:%Y-%m-%d %H:%M}  my-proj"
+
+    def test_prefix_is_bounded_to_64k(self, tmp_path) -> None:
+        content = "x" * (64 * 1024) + "\n2026-06-09T21:04:37.293Z INFO late\n"
+        log = self._log(tmp_path, content=content)
+        assert run_mod._hit_label(str(log)) == str(log)
+
+    def test_missing_log_falls_back_to_path(self, tmp_path) -> None:
+        log = self._log(tmp_path, exists=False)
+        assert run_mod._hit_label(str(log)) == str(log)
+
+    def test_malformed_log_falls_back_to_path(self, tmp_path) -> None:
+        log = self._log(tmp_path, content="no timestamp here\n" * 10)
+        assert run_mod._hit_label(str(log)) == str(log)
+
+    def test_no_timestamp_falls_back_to_sibling_state(self, tmp_path) -> None:
+        created = 1796000000000
+        log = self._log(tmp_path, content="no timestamp here\n", state_created=created)
+        stamp = datetime.fromtimestamp(created / 1000).strftime("%Y-%m-%d %H:%M")
+        assert run_mod._hit_label(str(log)) == f"{stamp}  my-proj"
+
+    def test_unparseable_bucket_falls_back_to_path(self, tmp_path) -> None:
+        log = self._log(
+            tmp_path,
+            content="2026-06-09T21:04:37.293Z INFO\n",
+            bucket="wd_myproj",
+        )
+        assert run_mod._hit_label(str(log)) == str(log)
+
+
 class TestHitLabel:
     def test_omp_session_file(self) -> None:
         path = (
