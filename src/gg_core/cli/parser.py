@@ -141,8 +141,12 @@ def create_parser() -> argparse.ArgumentParser:
             "  check in later with: gg ps --json / gg logs <project> 40 / gg wait.\n"
             "\n"
             "  --reply-to <caller> makes the target report back itself:\n"
-            '  gg send <caller> --reply "<report>". The caller then does not\n'
-            "  poll at all.\n"
+            "  gg send <caller> --reply --stdin <<'GGREPORT' ... ; the caller\n"
+            "  then does not poll at all.\n"
+            "\n"
+            "  message source (exactly one): text, --stdin, or --file PATH.\n"
+            "  stdin and files keep quotes and newlines intact; the 10k guard\n"
+            "  still refuses (never truncates).\n"
             "\n"
             "  Write the brief self-contained, because the target cannot see your\n"
             "  conversation or files:\n"
@@ -163,7 +167,23 @@ def create_parser() -> argparse.ArgumentParser:
         ),
     )
     send_parser.add_argument("project", help="Project name")
-    send_parser.add_argument("message", help="Message to send")
+    send_parser.add_argument(
+        "message",
+        nargs="?",
+        default=None,
+        help="Message to send (or use --stdin / --file PATH)",
+    )
+    send_parser.add_argument(
+        "--stdin",
+        action="store_true",
+        help="Read the message from standard input (quotes and newlines survive)",
+    )
+    send_parser.add_argument(
+        "--file",
+        metavar="PATH",
+        default=None,
+        help="Read the message from PATH (quotes and newlines survive)",
+    )
     send_parser.add_argument(
         "--reply", action="store_true", help="Mark as reply to a question"
     )

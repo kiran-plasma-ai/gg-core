@@ -333,3 +333,103 @@ class TestReplyTo:
         err = capsys.readouterr().err
         assert "report back to caller" in err
         assert "no polling needed" in err
+
+
+class TestMessageSources:
+    """--stdin / --file: the message never travels through shell quotes."""
+
+    def test_stdin_roundtrip(self, queue_env, monkeypatch) -> None:
+        import io
+
+        monkeypatch.setattr("sys.stdin", io.StringIO("hello from stdin\n"))
+        with (
+            patch.object(run_mod, "detect_full_state", return_value=SessionState.IDLE),
+            patch.object(run_mod, "send_command") as send_mock,
+        ):
+            assert run_mod.cmd_send("proj", use_stdin=True) == 0
+        assert send_mock.call_args[0][1] == "hello from stdin"
+
+    def test_file_roundtrip(self, queue_env, tmp_path) -> None:
+        path = tmp_path / "brief.txt"
+        path.write_text("line one\nline two\n", encoding="utf-8")
+        with (
+            patch.object(run_mod, "detect_full_state", return_value=SessionState.IDLE),
+            patch.object(run_mod, "send_command") as send_mock,
+        ):
+            assert run_mod.cmd_send("proj", file_path=str(path)) == 0
+        assert send_mock.call_args[0][1] == "line one\nline two"
+
+    def test_quotes_newlines_and_accents_preserved(
+        self, queue_env, monkeypatch
+    ) -> None:
+        import io
+
+        report = 'JOB job-1: DONE\nit\'s "done" $HOME `x`\nárvíztűrő tükörfúrógép'
+        monkeypatch.setattr("sys.stdin", io.StringIO(report + "\n"))
+        with (
+            patch.object(run_mod, "detect_full_state", return_value=SessionState.IDLE),
+            patch.object(run_mod, "send_command") as send_mock,
+        ):
+            assert run_mod.cmd_send("proj", use_stdin=True) == 0
+        assert send_mock.call_args[0][1] == report
+
+    def test_over_limit_refused_from_stdin(self, queue_env, monkeypatch) -> None:
+        import io
+
+        from gg_core import MessageTooLong
+        from gg_core._config import SEND_MESSAGE_MAX_LENGTH
+        from gg_core.core import session as session_mod
+
+        monkeypatch.setattr(
+            "sys.stdin", io.StringIO("x" * (SEND_MESSAGE_MAX_LENGTH + 1))
+        )
+        tmux = MagicMock()
+        tmux.has_session.return_value = True
+        with (
+            patch.object(run_mod, "detect_full_state", return_value=SessionState.IDLE),
+            patch.object(run_mod, "send_command", session_mod.send_command),
+            patch("gg_core.core.session.get_tmux", return_value=tmux),
+            pytest.raises(MessageTooLong) as exc_info,
+        ):
+            run_mod.cmd_send("proj", use_stdin=True)
+        assert str(SEND_MESSAGE_MAX_LENGTH) in str(exc_info.value)
+        tmux.send_keys.assert_not_called()
+
+    def test_no_source_refused(self, queue_env) -> None:
+        from gg_core import ValidationError
+
+        with pytest.raises(ValidationError):
+            run_mod.cmd_send("proj")
+
+    def test_conflicting_sources_refused(self, queue_env) -> None:
+        from gg_core import ValidationError
+
+        with pytest.raises(ValidationError) as exc_info:
+            run_mod.cmd_send("proj", "text", use_stdin=True)
+        assert "conflicting" in str(exc_info.value)
+
+    def test_empty_message_refused(self, queue_env, monkeypatch) -> None:
+        import io
+
+        from gg_core import ValidationError
+
+        monkeypatch.setattr("sys.stdin", io.StringIO("\n\n"))
+        with pytest.raises(ValidationError):
+            run_mod.cmd_send("proj", use_stdin=True)
+
+    def test_unreadable_file_refused(self, queue_env) -> None:
+        from gg_core import ValidationError
+
+        with pytest.raises(ValidationError):
+            run_mod.cmd_send("proj", file_path="/nonexistent/brief.txt")
+
+    def test_instruction_uses_stdin(self, queue_env) -> None:
+        with (
+            patch.object(run_mod, "detect_full_state", return_value=SessionState.IDLE),
+            patch.object(run_mod, "send_command") as send_mock,
+        ):
+            assert run_mod.cmd_send("target", "do it", reply_to="caller") == 0
+        message = send_mock.call_args[0][1]
+        assert "gg send caller --reply --stdin" in message
+        assert "<<'GGREPORT'" in message
+        assert message.count("GGREPORT") == 2  # opener + terminator

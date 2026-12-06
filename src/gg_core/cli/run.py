@@ -114,6 +114,8 @@ def _dispatch(args: argparse.Namespace) -> int:
             wait=args.wait,
             wait_timeout=args.wait_timeout,
             reply_to=args.reply_to,
+            use_stdin=args.stdin,
+            file_path=args.file,
         ),
         "answer": lambda: cmd_answer(args.project, list(args.answers)),
         "logs": lambda: cmd_logs(
@@ -593,14 +595,65 @@ def _safe_full_state(project: str) -> SessionState:
 def _callback_instruction(caller: str) -> str:
     """Instruction appended to a delegated message: report back, no polling."""
     return (
-        f"When done or failed, report back to {caller} with: "
-        f'gg send {caller} --reply "<the Report line from this brief, '
-        f'plus DONE or BLOCKED and the evidence>". '
-        f"Send the report whether the task succeeded or failed (say which). "
-        f"Keep it short: gg refuses messages over 10k characters. "
-        f"Do not poll or read the harness for the result; send the report "
-        f"and stop."
+        f"When done or failed, report back to {caller} by running this "
+        f"(stdin keeps quotes and newlines intact):\n"
+        f"\n"
+        f"gg send {caller} --reply --stdin <<'GGREPORT'\n"
+        f"<the Report line from this brief, plus DONE or BLOCKED and the "
+        f"evidence>\n"
+        f"GGREPORT\n"
+        f"\n"
+        f"Send it whether the task succeeded or failed (say which). gg "
+        f"refuses messages over 10k characters. Do not poll or read the "
+        f"harness for the result; send the report and stop."
     )
+
+
+def _resolve_message(
+    message: str | None, *, use_stdin: bool, file_path: str | None
+) -> str:
+    """Resolve the message text from the argument, stdin, or a file.
+
+    Exactly one source is required. A single trailing newline is dropped
+    (heredocs and editors add one); the rest of the text is preserved, and
+    the 10k guard in ``send_command`` applies to the result.
+
+    Raises:
+        ValidationError: no source, several sources, an unreadable file, or
+            an empty message
+    """
+    sources = [
+        name
+        for name, given in (
+            ("message argument", message is not None),
+            ("--stdin", use_stdin),
+            ("--file", file_path is not None),
+        )
+        if given
+    ]
+    if not sources:
+        raise ValidationError("no message: pass text, or --stdin, or --file PATH")
+    if len(sources) > 1:
+        raise ValidationError(
+            f"conflicting message sources: {', '.join(sources)} (use one)"
+        )
+
+    if use_stdin:
+        text = sys.stdin.read() if sys.stdin is not None else ""
+    elif file_path is not None:
+        path = Path(file_path).expanduser()
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError as e:
+            raise ValidationError(f"cannot read --file {path}: {e}") from e
+    else:
+        text = message or ""
+
+    if text.endswith("\n"):
+        text = text[:-1]
+    if not text.strip():
+        raise ValidationError("empty message; nothing sent")
+    return text
 
 
 def _hint(text: str) -> None:
@@ -635,14 +688,21 @@ SEND_WAIT_FAIL_CONFIRM = 5.0
 
 def cmd_send(
     project: str,
-    message: str,
+    message: str | None = None,
     reply: bool = False,
     no_queue: bool = False,
     wait: bool = False,
     wait_timeout: float = SEND_WAIT_TIMEOUT,
     reply_to: str | None = None,
+    use_stdin: bool = False,
+    file_path: str | None = None,
 ) -> int:
     """Send a command to a session, without typing into a modal form.
+
+    The message comes from the positional argument, ``--stdin``, or
+    ``--file`` (exactly one). Standard input and files avoid the shell
+    quoting trap and carry newlines and quotes unchanged; the 10k guard
+    still applies and refuses rather than truncating.
 
     When the session is awaiting input (an unanswered ask/approval form is
     up), typing would be swallowed by the form: the message is queued
@@ -654,10 +714,11 @@ def cmd_send(
     does not poll.
 
     With ``reply_to``, the message carries an explicit instruction to report
-    back to that project (``gg send <caller> --reply "<report>"``) when the
+    back to that project (``gg send <caller> --reply --stdin``) when the
     turn is done, so the caller does not need to poll after ``gg send``.
     """
     validate_project(project)
+    message = _resolve_message(message, use_stdin=use_stdin, file_path=file_path)
     if reply:
         message = f"[Reply] {message}"
     if reply_to:
@@ -699,7 +760,7 @@ def cmd_send(
     if reply_to:
         _hint(
             f"delivered. the target will report back to {reply_to} itself "
-            f'(gg send {reply_to} --reply "<report>"); no polling needed. '
+            f"(gg send {reply_to} --reply --stdin); no polling needed. "
             f"optional: --wait blocks and prints the answer now "
             f"(see gg send --help)"
         )
