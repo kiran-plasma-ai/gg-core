@@ -141,3 +141,43 @@ class TestWaitJob:
 
     def test_scan_window_is_large(self) -> None:
         assert run_mod.WAIT_JOB_LINES >= 1000
+
+
+class TestReviewRegressions:
+    """Edge cases found in review."""
+
+    def test_job_id_printed_when_message_is_queued(
+        self, queue_env, capsys, monkeypatch
+    ) -> None:
+        """A queued delegation still tells the caller which job to wait for."""
+        from gg_core import AgentQuestion, PendingQuestion, QuestionOption
+
+        pending = PendingQuestion(
+            questions=[
+                AgentQuestion(text="Proceed?", options=[QuestionOption("yes", "go")])
+            ],
+            source="omp-session",
+            call_id="c1",
+        )
+        with (
+            patch.object(
+                run_mod, "detect_full_state", return_value=SessionState.AWAITING_INPUT
+            ),
+            patch.object(run_mod, "get_pending_question", return_value=pending),
+            patch.object(run_mod, "send_command") as send_mock,
+        ):
+            assert run_mod.cmd_send("target", "do it", reply_to="caller", job="q1") == 0
+        send_mock.assert_not_called()
+        out = capsys.readouterr().out
+        assert "Queued message" in out
+        assert "job: q1" in out
+
+    def test_blank_job_is_invalid_not_generated(self, queue_env) -> None:
+        with pytest.raises(ValidationError):
+            run_mod.cmd_send("target", "do it", reply_to="caller", job="")
+
+    def test_undecodable_file_is_a_validation_error(self, queue_env, tmp_path) -> None:
+        path = tmp_path / "bad.txt"
+        path.write_bytes(b"\xff\xfe\x00binary")
+        with pytest.raises(ValidationError):
+            run_mod.cmd_send("target", file_path=str(path))

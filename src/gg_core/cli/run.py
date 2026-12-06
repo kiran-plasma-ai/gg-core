@@ -635,6 +635,20 @@ def _parse_reply_target(spec: str) -> tuple[HostConfig | None, str]:
     return host, project
 
 
+def _remote_dir_expr(directory: str) -> str:
+    """Quote a remote working directory so ``~`` still expands.
+
+    ``shlex.quote("~/gg-core")`` yields ``'~/gg-core'``, and a tilde inside
+    single quotes is not expanded - the remote ``cd`` would fail. A leading
+    ``~/`` becomes ``"$HOME"/...``, the rest is quoted as usual.
+    """
+    if directory == "~":
+        return '"$HOME"'
+    if directory.startswith("~/"):
+        return '"$HOME"/' + shlex.quote(directory[2:])
+    return shlex.quote(directory)
+
+
 def _reply_command(target: str) -> tuple[str, str]:
     """Build the report-back command and the display name for ``target``.
 
@@ -650,7 +664,7 @@ def _reply_command(target: str) -> tuple[str, str]:
     if host is None:
         return remote_cmd, project
     if host.dir:
-        remote_cmd = f"cd {shlex.quote(host.dir)} && {remote_cmd}"
+        remote_cmd = f"cd {_remote_dir_expr(host.dir)} && {remote_cmd}"
     ssh_cmd = f"ssh -o BatchMode=yes {shlex.quote(host.ssh)} {shlex.quote(remote_cmd)}"
     return ssh_cmd, f"{host.name}:{project}"
 
@@ -776,7 +790,7 @@ def _resolve_message(
         path = Path(file_path).expanduser()
         try:
             text = path.read_text(encoding="utf-8")
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
             raise ValidationError(f"cannot read --file {path}: {e}") from e
     else:
         text = message or ""
@@ -863,10 +877,10 @@ def cmd_send(
     if reply:
         message = f"[Reply] {message}"
     job_id: str | None = None
-    if job and not reply_to:
+    if job is not None and not reply_to:
         raise ValidationError("--job needs --reply-to (it names the report)")
     if reply_to:
-        job_id = _validate_job_id(job) if job else _new_job_id()
+        job_id = _validate_job_id(job) if job is not None else _new_job_id()
         instruction = _callback_instruction(reply_to, job_id)
         message = f"{message}\n\n{instruction}"
 
@@ -890,6 +904,8 @@ def cmd_send(
             f"Queued message ({count} pending). It delivers on the next "
             f"gg send/answer once the form clears."
         )
+        if job_id:
+            print(f"job: {job_id}")
         print(f"Answer now with: gg answer {project}")
         return 0
 
@@ -1558,7 +1574,9 @@ def cmd_wait(
         # 3 means BLOCKED in job mode, so a missing session cannot use it.
         return 1 if mode == "job" else 3
     if mode == "job":
-        assert job is not None
+        if job is None:  # unreachable: --job sets both, kept explicit for -O
+            print("job mode needs --job ID", file=sys.stderr)
+            return 2
         return _wait_for_job(project, job, timeout=timeout, interval=interval)
 
     def condition_met() -> tuple[bool, str]:

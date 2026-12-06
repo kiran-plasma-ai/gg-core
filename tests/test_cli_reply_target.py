@@ -205,3 +205,17 @@ class TestEmittedCommandRoundtrip:
         }
         subprocess.run(["bash", "-c", script], env=env, check=True)
         assert capture.read_text(encoding="utf-8").rstrip("\n") == REPORT
+
+
+class TestRemoteDirQuoting:
+    """A registry dir of ~/x must still expand on the remote side."""
+
+    def test_tilde_is_not_single_quoted(self) -> None:
+        assert run_mod._remote_dir_expr("~/gg-core") == '"$HOME"/gg-core'
+
+    def test_bare_tilde(self) -> None:
+        assert run_mod._remote_dir_expr("~") == '"$HOME"'
+
+    def test_absolute_and_spaces(self) -> None:
+        assert run_mod._remote_dir_expr("/srv/gg") == "/srv/gg"
+        assert run_mod._remote_dir_expr("/srv/with space") == "'/srv/with space'"
