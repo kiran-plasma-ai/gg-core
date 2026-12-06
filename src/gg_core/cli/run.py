@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -109,7 +110,12 @@ def _dispatch(args: argparse.Namespace) -> int:
         ),
         "ps": lambda: cmd_ps(as_json=args.json, all_hosts=args.all),
         "hosts": lambda: cmd_hosts(as_json=args.json),
-        "wait": lambda: cmd_wait(args.project, mode=args.mode, timeout=args.timeout),
+        "wait": lambda: cmd_wait(
+            args.project,
+            mode=args.mode,
+            timeout=args.timeout,
+            job=args.job,
+        ),
         "send": lambda: cmd_send(
             args.project,
             args.message,
@@ -120,6 +126,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             reply_to=args.reply_to,
             use_stdin=args.stdin,
             file_path=args.file,
+            job=args.job,
         ),
         "answer": lambda: cmd_answer(args.project, list(args.answers)),
         "logs": lambda: cmd_logs(
@@ -648,21 +655,89 @@ def _reply_command(target: str) -> tuple[str, str]:
     return ssh_cmd, f"{host.name}:{project}"
 
 
-def _callback_instruction(target: str) -> str:
-    """Instruction appended to a delegated message: report back, no polling."""
+def _new_job_id() -> str:
+    """Generate a short, shell-safe job id for a delegated turn."""
+    return f"job-{secrets.token_hex(4)}"
+
+
+def _validate_job_id(job_id: str) -> str:
+    """Validate a job id used in the JOB envelope and ``gg wait --job``."""
+    if not re.match(JOB_ID_PATTERN, job_id):
+        raise ValidationError(
+            f"invalid job id {job_id!r}: use letters, digits, '.', '_', '-' "
+            f"(starting alphanumeric, max 64 chars)"
+        )
+    return job_id
+
+
+def _job_wait_hint(target: str, job_id: str | None) -> str:
+    """The command that waits for this job's report, on its own host."""
+    if not job_id:
+        return "gg wait <caller> --job <id>"
+    host, project = _parse_reply_target(target)
+    command = f"gg wait {project} --job {job_id}"
+    if host is None:
+        return command
+    return f"ssh -o BatchMode=yes {shlex.quote(host.ssh)} {shlex.quote(command)}"
+
+
+def _job_status(project: str, job_id: str) -> str | None:
+    """Latest ``JOB <id>: STATUS`` line visible in the pane, if any.
+
+    The report arrives as typed input in the caller's session and then
+    scrolls up, so the search covers a wide scrollback window rather than the
+    usual handful of lines. The last match wins (a later report supersedes).
+    """
+    pattern = re.compile(
+        rf"JOB\s+{re.escape(job_id)}\s*:\s*(DONE|BLOCKED|ESCALATE)", re.IGNORECASE
+    )
+    try:
+        lines = capture_pane(project, lines=WAIT_JOB_LINES)
+    except Exception:  # noqa: BLE001 - a capture failure is not fatal to waiting
+        return None
+    for line in reversed(lines):
+        match = pattern.search(ANSI_ESCAPE.sub("", line))
+        if match:
+            return match.group(1).upper()
+    return None
+
+
+def _last_pane_line(project: str) -> str:
+    """Last non-empty pane line, stripped of ANSI, for timeout diagnostics."""
+    try:
+        lines = capture_pane(project, lines=50)
+    except Exception:  # noqa: BLE001 - best-effort diagnosis
+        return ""
+    for line in reversed(lines):
+        plain = ANSI_ESCAPE.sub("", line).strip()
+        if plain:
+            return plain
+    return ""
+
+
+def _callback_instruction(target: str, job: str) -> str:
+    """Instruction appended to a delegated message: report back, no polling.
+
+    The first line of the report is the envelope ``JOB <id>: DONE|BLOCKED|
+    ESCALATE`` so ``gg wait --job <id>`` can key on the report itself instead
+    of guessing from an idle turn.
+    """
     command, display = _reply_command(target)
     return (
         f"When done or failed, report back to {display} by running this "
         f"(stdin keeps quotes and newlines intact):\n"
         f"\n"
         f"{command} <<'GGREPORT'\n"
-        f"<the Report line from this brief, plus DONE or BLOCKED and the "
-        f"evidence>\n"
+        f"JOB {job}: DONE\n"
+        f"<the Report line from this brief, plus the evidence>\n"
         f"GGREPORT\n"
         f"\n"
-        f"Send it whether the task succeeded or failed (say which). gg "
-        f"refuses messages over 10k characters. Do not poll or read the "
-        f"harness for the result; send the report and stop."
+        f"Use exactly one of: 'JOB {job}: DONE', 'JOB {job}: BLOCKED' "
+        f"(cannot proceed) or 'JOB {job}: ESCALATE' (a decision is needed). "
+        f"Put any explanation after that line. Send it whether the task "
+        f"succeeded or failed. gg refuses messages over 10k characters. Do "
+        f"not poll or read the harness for the result; send the report and "
+        f"stop."
     )
 
 
@@ -741,6 +816,11 @@ SEND_WAIT_PANE_CHECK = 5.0
 #: reports failure. A transient error that the agent retries past flips the
 #: state back to WORKING/IDLE well inside this window.
 SEND_WAIT_FAIL_CONFIRM = 5.0
+#: Scrollback scanned when looking for a JOB token (the report is typed into
+#: the pane, then scrolls up; the default capture window is far too small).
+WAIT_JOB_LINES = 5000
+#: ``JOB <id>: DONE|BLOCKED|ESCALATE`` - the envelope of a delegated report.
+JOB_ID_PATTERN = "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 
 
 def cmd_send(
@@ -753,6 +833,7 @@ def cmd_send(
     reply_to: str | None = None,
     use_stdin: bool = False,
     file_path: str | None = None,
+    job: str | None = None,
 ) -> int:
     """Send a command to a session, without typing into a modal form.
 
@@ -772,14 +853,21 @@ def cmd_send(
 
     With ``reply_to``, the message carries an explicit instruction to report
     back to that project (``gg send <caller> --reply --stdin``) when the
-    turn is done, so the caller does not need to poll after ``gg send``.
+    turn is done, so the caller does not need to poll after ``gg send``. The
+    report starts with ``JOB <id>: DONE|BLOCKED|ESCALATE`` so
+    ``gg wait <caller> --job <id>`` can key on it; ``job`` supplies the id
+    (one is generated otherwise).
     """
     validate_project(project)
     message = _resolve_message(message, use_stdin=use_stdin, file_path=file_path)
     if reply:
         message = f"[Reply] {message}"
+    job_id: str | None = None
+    if job and not reply_to:
+        raise ValidationError("--job needs --reply-to (it names the report)")
     if reply_to:
-        instruction = _callback_instruction(reply_to)
+        job_id = _validate_job_id(job) if job else _new_job_id()
+        instruction = _callback_instruction(reply_to, job_id)
         message = f"{message}\n\n{instruction}"
 
     state = _safe_full_state(project)
@@ -812,13 +900,15 @@ def cmd_send(
     baseline = _safe_latest_response(project) if wait else []
     send_command(project, message)
     print(f"✓ Sent to {project}")
+    if job_id:
+        print(f"job: {job_id}")
     if wait:
         return _wait_after_send(project, timeout=wait_timeout, baseline=baseline)
     if reply_to:
         _hint(
             f"delivered. the target will report back to {reply_to} itself "
             f"(gg send {reply_to} --reply --stdin); no polling needed. "
-            f"optional: --wait blocks and prints the answer now "
+            f"wait for the report with: {_job_wait_hint(reply_to, job_id)} "
             f"(see gg send --help)"
         )
     else:
@@ -1381,8 +1471,50 @@ def _pane_fingerprint(project: str) -> str:
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
 
+def _wait_for_job(
+    project: str, job_id: str, *, timeout: float | None, interval: float = 1.0
+) -> int:
+    """Wait for a ``JOB <id>: DONE|BLOCKED|ESCALATE`` report to appear.
+
+    Exit codes follow the job vocabulary: 0 DONE, 3 BLOCKED, 4 ESCALATE,
+    124 on timeout. A target that died before reporting yields 124, not a
+    callback: there is no supervisor here, so timeout plus state is the
+    boundary.
+    """
+    start = time.time()
+    while True:
+        status = _job_status(project, job_id)
+        if status is not None:
+            print(f"{project}: JOB {job_id}: {status}")
+            return {"DONE": 0, "BLOCKED": 3, "ESCALATE": 4}[status]
+        if timeout is not None and time.time() - start >= timeout:
+            try:
+                state = detect_full_state(project).value
+            except Exception:  # noqa: BLE001 - diagnosis must not raise
+                state = SessionState.UNKNOWN.value
+            last = _last_pane_line(project) or "(no output)"
+            print(
+                f"Timeout ({timeout}s) waiting for JOB {job_id}: "
+                f"session {state}, last line: {last}",
+                file=sys.stderr,
+            )
+            _hint(
+                f"no JOB {job_id} report arrived. Inspect with: "
+                f"gg ps --json && gg logs {project} 40; a target that died "
+                f"before reporting cannot call back, so this timeout is the "
+                f"signal"
+            )
+            return 124
+        time.sleep(interval)
+
+
 def cmd_wait(
-    project: str, *, mode: str, timeout: float | None = None, interval: float = 1.0
+    project: str,
+    *,
+    mode: str | None,
+    timeout: float | None = None,
+    interval: float = 1.0,
+    job: str | None = None,
 ) -> int:
     """Block until a session reaches a state (or its pane changes).
 
@@ -1390,23 +1522,44 @@ def cmd_wait(
         --idle:      state becomes idle
         --blocked:   state becomes awaiting_input or failed
         --changed:   the pane content differs from the start of the wait
+        --job ID:    a ``JOB ID: DONE|BLOCKED|ESCALATE`` report appears
+
+    ``--job`` keys on the report itself, not on an idle turn: a target that
+    died before sending one makes the wait time out (124) rather than
+    pretending the work finished. The timeout prints the session state and
+    the last log line, so a timeout is diagnosable without a second call.
 
     Args:
-        project: Project name
-        mode: one of "idle", "blocked", "changed"
+        project: Project name (the session that receives the report)
+        mode: one of "idle", "blocked", "changed", "job"
         timeout: give up after this many seconds (default: wait forever)
         interval: poll interval in seconds
+        job: job id for "job" mode (implies mode="job")
 
     Returns:
-        0 when the condition is met, 1 on timeout, 3 if no session
+        State modes: 0 condition met, 1 timeout, 3 no session.
+        Job mode: 0 DONE, 3 BLOCKED, 4 ESCALATE, 124 timeout, 1 no session.
     """
     validate_project(project)
-    if mode not in ("idle", "blocked", "changed"):
+    if job is not None:
+        if mode is not None:
+            print(
+                "--job cannot be combined with --idle/--blocked/--changed",
+                file=sys.stderr,
+            )
+            return 2
+        _validate_job_id(job)
+        mode = "job"
+    if mode not in ("idle", "blocked", "changed", "job"):
         print(f"Unknown wait mode: {mode}", file=sys.stderr)
         return 2
     if get_pane(project) is None:
         print(f"Session not found: {project}", file=sys.stderr)
-        return 3
+        # 3 means BLOCKED in job mode, so a missing session cannot use it.
+        return 1 if mode == "job" else 3
+    if mode == "job":
+        assert job is not None
+        return _wait_for_job(project, job, timeout=timeout, interval=interval)
 
     def condition_met() -> tuple[bool, str]:
         if mode == "changed":

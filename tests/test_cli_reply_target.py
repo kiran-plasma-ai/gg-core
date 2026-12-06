@@ -110,7 +110,7 @@ class TestReplyCommand:
         assert "cd " not in command
 
     def test_instruction_names_the_remote_target(self, hosts_env) -> None:
-        instruction = run_mod._callback_instruction("ima64:proj")
+        instruction = run_mod._callback_instruction("ima64:proj", "job-1")
         assert "report back to ima64:proj" in instruction
         assert "ssh -o BatchMode=yes ima64-alias" in instruction
         assert instruction.count("GGREPORT") == 2
@@ -171,13 +171,13 @@ class TestEmittedCommandRoundtrip:
         return capture.read_text(encoding="utf-8")
 
     def test_hostile_report_survives_local(self, hosts_env, tmp_path) -> None:
-        instruction = run_mod._callback_instruction("caller")
+        instruction = run_mod._callback_instruction("caller", "job-1")
         captured = self._run_emitted(instruction, REPORT, tmp_path)
         assert captured.rstrip("\n") == REPORT
 
     def test_hostile_report_survives_via_ssh_shim(self, hosts_env, tmp_path) -> None:
         """A fake ssh forwards stdin to the shell, like the real one."""
-        instruction = run_mod._callback_instruction("ima64:caller")
+        instruction = run_mod._callback_instruction("ima64:caller", "job-1")
         lines = instruction.splitlines()
         opener = next(
             i for i, line in enumerate(lines) if line.endswith("<<'GGREPORT'")

@@ -86,6 +86,10 @@ gg send target --stdin < brief.txt        # same, quotes and newlines intact
 gg send target "<brief>" --wait           # optional: block, then print the answer
 gg send target "<brief>" --reply-to caller  # the target reports back itself; no polling
 gg send target "<brief>" --reply-to ima64:caller  # ...on another host (hosts.toml)
+
+# The report is keyed by a job id, so waiting does not guess from idle:
+gg send target "<brief>" --reply-to caller --job build-42
+gg wait caller --job build-42      # 0 DONE, 3 BLOCKED, 4 ESCALATE, 124 timeout
 ```
 
 A message longer than a one-liner, or one containing quotes, `$`, backticks or
@@ -103,6 +107,20 @@ caller on another host: the name is resolved through `hosts.toml` (the registry
 travels on stdin and no shell quoting is involved. An unknown host is an error
 listing the configured names; it is never guessed. The `Report:` line in the
 brief is the report template: it means "send it to the caller itself".
+
+The report's first line is an envelope, `JOB <id>: DONE|BLOCKED|ESCALATE`, and
+`gg send --reply-to` prints the id it used (override with `--job <id>`). Waiting
+for a delegation therefore keys on the report, not on a turn going idle:
+
+| exit | meaning |
+|------|---------|
+| 0 | DONE |
+| 3 | BLOCKED (the target cannot proceed) |
+| 4 | ESCALATE (a decision is needed) |
+| 124 | timeout: no report. Printed with the session state and last log line |
+
+A timeout means no report arrived, not that the work failed. A target that dies
+hard cannot call back, so the timeout is the signal; there is no supervisor.
 
 `--wait` is **optional**. Sending is the delegation; waiting is a convenience
 for callers that want the answer in the same call. It blocks until the target

@@ -159,6 +159,9 @@ def create_parser() -> argparse.ArgumentParser:
             "    (with --reply-to, Report means: send it to the caller itself)\n"
             "\n"
             "  With --wait: exit 0 = settled, 1 = timeout or failed, 3 = no session.\n"
+            "  --reply-to prints the job id; wait for that report with\n"
+            "  gg wait <caller> --job <id> (0 DONE, 3 BLOCKED, 4 ESCALATE,\n"
+            "  124 timeout - a dead target cannot call back).\n"
             "\n"
             "  target asks a question -> gg answer <project>   (gg send queues while\n"
             "  a form is up instead of typing into it)\n"
@@ -205,6 +208,15 @@ def create_parser() -> argparse.ArgumentParser:
             "Append an instruction telling the target to report back to "
             "PROJECT when done (host resolved via hosts.toml), so the "
             "caller does not need to poll"
+        ),
+    )
+    send_parser.add_argument(
+        "--job",
+        metavar="ID",
+        default=None,
+        help=(
+            "Job id used in the report envelope (default: generated). "
+            "Needs --reply-to; wait for it with: gg wait <caller> --job ID"
         ),
     )
     send_parser.add_argument(
@@ -289,6 +301,15 @@ def create_parser() -> argparse.ArgumentParser:
         const="changed",
         dest="mode",
         help="Wait until the pane content changes",
+    )
+    wait_modes.add_argument(
+        "--job",
+        metavar="ID",
+        default=None,
+        help=(
+            "Wait for a 'JOB ID: DONE|BLOCKED|ESCALATE' report "
+            "(exit 0 DONE, 3 BLOCKED, 4 ESCALATE, 124 timeout)"
+        ),
     )
     wait_parser.add_argument(
         "--timeout", type=float, default=None, help="Give up after N seconds"
