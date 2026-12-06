@@ -40,7 +40,7 @@ except ImportError:  # pragma: no cover - Python < 3.11
 _CONFIG_ENV = "GG_HOSTS"
 _CONFIG_DIR = Path.home() / ".config" / "gg-core"
 
-_TEMPLATE = '''\
+_TEMPLATE = """\
 # gg-core host registry: consumed by `gg hosts` and `gg ps --all`.
 # `ssh` is an ssh alias (BatchMode, no interactive prompts); empty = this
 # host. `dir` is the working directory for the remote gg invocation.
@@ -62,7 +62,7 @@ enabled = true
 # ssh = "workstation"
 # dir = "/home/user/gg-core"
 # enabled = true
-'''
+"""
 
 
 @dataclass(frozen=True)
@@ -92,7 +92,9 @@ def ensure_hosts_config() -> Path:
     path = hosts_config_path()
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(_TEMPLATE.format(hostname=socket.gethostname()), encoding="utf-8")
+        path.write_text(
+            _TEMPLATE.format(hostname=socket.gethostname()), encoding="utf-8"
+        )
     return path
 
 
@@ -130,6 +132,29 @@ def load_hosts(*, enabled_only: bool = False) -> list[HostConfig]:
             continue
         hosts.append(host)
     return hosts
+
+
+def find_host(name: str) -> HostConfig | None:
+    """Look up a registry entry by name (its ssh alias also matches).
+
+    Returns None when no entry matches. Propagates ValidationError from
+    ``load_hosts`` when the config itself is missing or malformed, because
+    silently treating an unreadable registry as "unknown host" would hide a
+    broken config.
+    """
+    wanted = name.strip()
+    for host in load_hosts():
+        if host.name == wanted or (host.ssh and host.ssh == wanted):
+            return host
+    return None
+
+
+def host_names() -> list[str]:
+    """Configured host names, for error messages. Empty when unreadable."""
+    try:
+        return [host.name for host in load_hosts()]
+    except ValidationError:
+        return []
 
 
 def check_host(host: HostConfig, *, timeout: int = 8) -> tuple[bool, str]:

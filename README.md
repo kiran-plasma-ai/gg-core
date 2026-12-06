@@ -85,6 +85,7 @@ gg send target "<brief>"                  # returns as soon as it is delivered
 gg send target --stdin < brief.txt        # same, quotes and newlines intact
 gg send target "<brief>" --wait           # optional: block, then print the answer
 gg send target "<brief>" --reply-to caller  # the target reports back itself; no polling
+gg send target "<brief>" --reply-to ima64:caller  # ...on another host (hosts.toml)
 ```
 
 A message longer than a one-liner, or one containing quotes, `$`, backticks or
@@ -95,8 +96,13 @@ applies and still refuses rather than truncating.
 With `--reply-to caller`, the message carries an explicit instruction for the
 target to report back (success or failure) by piping the report through
 `--stdin` (`gg send caller --reply --stdin`), so the caller does not poll and
-the report keeps its quotes and newlines. The `Report:` line in the brief is
-the report template: it means "send it to the caller itself".
+the report keeps its quotes and newlines. `--reply-to ima64:caller` addresses a
+caller on another host: the name is resolved through `hosts.toml` (the registry
+`gg ps --all` uses) and the emitted instruction becomes
+`ssh -o BatchMode=yes <alias> 'gg send caller --reply --stdin'`, so the report
+travels on stdin and no shell quoting is involved. An unknown host is an error
+listing the configured names; it is never guessed. The `Report:` line in the
+brief is the report template: it means "send it to the caller itself".
 
 `--wait` is **optional**. Sending is the delegation; waiting is a convenience
 for callers that want the answer in the same call. It blocks until the target

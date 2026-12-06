@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -39,9 +40,12 @@ from .._version import version_string
 from ..cleaning import LineType, TmuxCleaner
 from ..core.extraction import detect_quota_error, get_latest_response
 from ..core.hosts import (
+    HostConfig,
     check_host,
     collect_all_ps,
     ensure_hosts_config,
+    find_host,
+    host_names,
     load_hosts,
 )
 from ..core.jcode import jcode_home
@@ -592,13 +596,66 @@ def _safe_full_state(project: str) -> SessionState:
         return SessionState.UNKNOWN
 
 
-def _callback_instruction(caller: str) -> str:
+def _parse_reply_target(spec: str) -> tuple[HostConfig | None, str]:
+    """Split ``[host:]project`` and resolve the host via hosts.toml.
+
+    A bare project means this host (unchanged behaviour). A host name is
+    looked up in the registry ``gg ps --all`` uses; an unknown name is an
+    error, never a guess.
+
+    Raises:
+        ValidationError: bad spec, invalid project, or unknown host
+    """
+    host_name, sep, project = spec.partition(":")
+    if not sep:
+        validate_project(spec)
+        return None, spec
+
+    host_name = host_name.strip()
+    project = project.strip()
+    if not host_name or not project:
+        raise ValidationError(f"invalid --reply-to {spec!r}: expected [host:]project")
+    validate_project(project)
+    host = find_host(host_name)
+    if host is None:
+        known = ", ".join(host_names()) or "none configured"
+        raise ValidationError(
+            f"unknown host {host_name!r} in --reply-to {spec!r} "
+            f"(known hosts: {known}; see gg hosts)"
+        )
+    if host.is_local:
+        return None, project
+    return host, project
+
+
+def _reply_command(target: str) -> tuple[str, str]:
+    """Build the report-back command and the display name for ``target``.
+
+    The report travels on stdin (heredoc), never inline, so quotes, ``$`` and
+    newlines reach the caller unchanged. A remote caller is reached with the
+    registry's BatchMode ssh alias.
+
+    Returns:
+        (command line, display name such as ``ima64:proj``)
+    """
+    host, project = _parse_reply_target(target)
+    remote_cmd = f"gg send {project} --reply --stdin"
+    if host is None:
+        return remote_cmd, project
+    if host.dir:
+        remote_cmd = f"cd {shlex.quote(host.dir)} && {remote_cmd}"
+    ssh_cmd = f"ssh -o BatchMode=yes {shlex.quote(host.ssh)} {shlex.quote(remote_cmd)}"
+    return ssh_cmd, f"{host.name}:{project}"
+
+
+def _callback_instruction(target: str) -> str:
     """Instruction appended to a delegated message: report back, no polling."""
+    command, display = _reply_command(target)
     return (
-        f"When done or failed, report back to {caller} by running this "
+        f"When done or failed, report back to {display} by running this "
         f"(stdin keeps quotes and newlines intact):\n"
         f"\n"
-        f"gg send {caller} --reply --stdin <<'GGREPORT'\n"
+        f"{command} <<'GGREPORT'\n"
         f"<the Report line from this brief, plus DONE or BLOCKED and the "
         f"evidence>\n"
         f"GGREPORT\n"
@@ -722,8 +779,8 @@ def cmd_send(
     if reply:
         message = f"[Reply] {message}"
     if reply_to:
-        validate_project(reply_to)
-        message = f"{message}\n\n{_callback_instruction(reply_to)}"
+        instruction = _callback_instruction(reply_to)
+        message = f"{message}\n\n{instruction}"
 
     state = _safe_full_state(project)
     if state == SessionState.AWAITING_INPUT:

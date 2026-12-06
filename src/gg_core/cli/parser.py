@@ -140,9 +140,9 @@ def create_parser() -> argparse.ArgumentParser:
             "  convenience for one-shot callers. A long-running caller can send and\n"
             "  check in later with: gg ps --json / gg logs <project> 40 / gg wait.\n"
             "\n"
-            "  --reply-to <caller> makes the target report back itself:\n"
-            "  gg send <caller> --reply --stdin <<'GGREPORT' ... ; the caller\n"
-            "  then does not poll at all.\n"
+            "  --reply-to [host:]project makes the target report back itself:\n"
+            "  gg send <project> --reply --stdin <<'GGREPORT' ... (over ssh for\n"
+            "  a remote host); the caller then does not poll at all.\n"
             "\n"
             "  message source (exactly one): text, --stdin, or --file PATH.\n"
             "  stdin and files keep quotes and newlines intact; the 10k guard\n"
@@ -199,11 +199,12 @@ def create_parser() -> argparse.ArgumentParser:
     )
     send_parser.add_argument(
         "--reply-to",
-        metavar="CALLER",
+        metavar="[HOST:]PROJECT",
         default=None,
         help=(
             "Append an instruction telling the target to report back to "
-            "CALLER when done, so the caller does not need to poll"
+            "PROJECT when done (host resolved via hosts.toml), so the "
+            "caller does not need to poll"
         ),
     )
     send_parser.add_argument(
