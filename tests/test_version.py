@@ -1,11 +1,15 @@
 """Tests for version identity."""
 
+import importlib.metadata
+
 from gg_core import __version__, get_commit, version_string
 from gg_core._version import _REPO_ROOT
 
 
 def test_version_matches_package_metadata() -> None:
-    assert __version__ == "0.4.1"
+    assert __version__ == "0.5.0"
+    # The CLI and the installed distribution must not drift apart.
+    assert __version__ == importlib.metadata.version("gg-core")
     assert __version__ in version_string()
 
 

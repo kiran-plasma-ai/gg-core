@@ -6,7 +6,7 @@ import subprocess
 from functools import lru_cache
 from pathlib import Path
 
-__version__ = "0.4.1"
+__version__ = "0.5.0"
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -43,5 +43,5 @@ def get_commit() -> str:
 
 
 def version_string() -> str:
-    """Human-readable version, e.g. ``gg-core 0.4.1 (95c747b)``."""
+    """Human-readable version, e.g. ``gg-core 0.5.0 (95c747b)``."""
     return f"gg-core {__version__} ({get_commit()})"
