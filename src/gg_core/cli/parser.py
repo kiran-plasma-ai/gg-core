@@ -7,6 +7,12 @@ import argparse
 from .._config import LOGS_DEFAULT_LINES
 from .._version import version_string
 
+RECALL_HELP = (
+    "Search prior sessions via the local memory package (on demand, "
+    "at most 20 hits). A missing library warns; with --no-pane it "
+    "exits 1."
+)
+
 
 def create_parser() -> argparse.ArgumentParser:
     """Create the argument parser."""
@@ -328,10 +334,7 @@ def create_parser() -> argparse.ArgumentParser:
         "--recall",
         metavar="QUERY",
         default=None,
-        help=(
-            "Search prior sessions of this project through the memory library "
-            "(on demand; non-fatal when memory is not installed)"
-        ),
+        help=RECALL_HELP,
     )
     logs_parser.add_argument(
         "--brief",

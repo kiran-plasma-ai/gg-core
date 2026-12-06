@@ -1671,6 +1671,63 @@ def _print_memory_sections(memory: dict) -> None:
             print("(memory unavailable - see warning)")
 
 
+def _known_project(project: str) -> bool:
+    """Whether the project's workspace exists (not whether a pane is live)."""
+    return (Path.home() / project).is_dir()
+
+
+def _missing_project(project: str, as_json: bool) -> int:
+    """The shared session-not-found shape/exit for logs."""
+    if as_json:
+        print(json.dumps({"project": project, "error": "session not found"}))
+    else:
+        print(f"Session not found: {project}", file=sys.stderr)
+    return 3
+
+
+def _collect_memory(
+    project: str, recall: str | None, brief: bool
+) -> tuple[dict | None, bool]:
+    """Fetch memory sections, print each distinct warning once.
+
+    Returns the payload and whether a requested section actually failed.
+    An unscoped-brief fallback carries text and a warning, so it is a
+    degradation, not a failure.
+    """
+    if recall is None and not brief:
+        return None, False
+
+    memory: dict = {}
+    warnings: list[str] = []
+    failed = False
+
+    def add_warning(message: str) -> None:
+        if message not in warnings:
+            warnings.append(message)
+
+    if recall is not None:
+        hits, warning = memory_recall(project, recall)
+        memory["query"] = recall
+        memory["recall"] = [{"path": hit.path, "snippet": hit.snippet} for hit in hits]
+        if warning:
+            memory["recall_warning"] = warning
+            add_warning(warning)
+            failed = True
+    if brief:
+        text, warning = memory_brief(project)
+        memory["brief"] = text
+        if warning:
+            memory["brief_warning"] = warning
+            add_warning(warning)
+            if text is None:
+                failed = True
+    if warnings:
+        memory["warnings"] = warnings
+    for warning in warnings:
+        print(f"warning: {warning}", file=sys.stderr)
+    return memory, failed
+
+
 def cmd_logs(
     project: str,
     lines: int = LOGS_DEFAULT_LINES,
@@ -1715,35 +1772,10 @@ def cmd_logs(
         print("--no-pane requires --recall or --brief", file=sys.stderr)
         return 2
 
-    memory: dict | None = None
-    memory_warnings: list[str] = []
-    memory_failed = False
-    if recall is not None or brief:
-        memory = {}
-        if recall is not None:
-            hits, mem_warning = memory_recall(project, recall)
-            memory["query"] = recall
-            memory["recall"] = [
-                {"path": hit.path, "snippet": hit.snippet} for hit in hits
-            ]
-            if mem_warning:
-                memory["recall_warning"] = mem_warning
-                memory_warnings.append(mem_warning)
-                memory_failed = True
-        if brief:
-            text, mem_warning = memory_brief(project)
-            memory["brief"] = text
-            if mem_warning:
-                memory["brief_warning"] = mem_warning
-                memory_warnings.append(mem_warning)
-                if text is None:
-                    memory_failed = True
-        if memory_warnings:
-            memory["warnings"] = memory_warnings
-        for mem_warning in memory_warnings:
-            print(f"warning: {mem_warning}", file=sys.stderr)
-
     if no_pane:
+        if not _known_project(project):
+            return _missing_project(project, as_json)
+        memory, memory_failed = _collect_memory(project, recall, brief)
         assert memory is not None  # the guard above requires recall/brief
         if as_json:
             print(_logs_json(project, [], ts, raw, since=since, memory=memory))
@@ -1759,15 +1791,14 @@ def cmd_logs(
     pane = get_pane(project)
 
     if not pane:
-        if memory is None:
-            if as_json:
-                print(json.dumps({"project": project, "error": "session not found"}))
-            else:
-                print(f"Session not found: {project}", file=sys.stderr)
-            return 3
-
+        if recall is None and not brief:
+            return _missing_project(project, as_json)
         # A stopped session has no pane, but its native transcript is exactly
-        # what --recall/--brief are for. Report memory even without a pane.
+        # what --recall/--brief are for; a directory is the existence signal.
+        if not _known_project(project):
+            return _missing_project(project, as_json)
+        memory, memory_failed = _collect_memory(project, recall, brief)
+        assert memory is not None
         if as_json:
             print(_logs_json(project, [], ts, raw, since=since, memory=memory))
         else:
@@ -1775,6 +1806,10 @@ def cmd_logs(
             _print_memory_sections(memory)
             print(f"\n{'=' * 60}\n")
         return 1 if memory_failed else 0
+
+    memory = None
+    if recall is not None or brief:
+        memory, _ = _collect_memory(project, recall, brief)
 
     def capture() -> list[str]:
         try:

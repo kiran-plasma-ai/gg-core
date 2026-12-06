@@ -201,7 +201,9 @@ stopped (no pane), appear in `--json` under `memory`, and degrade to a warning
 if the memory library is absent; `--follow` cannot be combined with them.
 `--no-pane` (with either flag) skips the capture, the `Project:` banner and
 the footer, leaving only the memory section; text hit lines use a compact
-`YYYY-MM-DD HH:MM  name` label (the full path stays in `--json`).
+`YYYY-MM-DD HH:MM  name` label (the full path stays in `--json`). In memory
+mode a project is known only if its `~/<project>` directory exists, so a typo
+exits 3 instead of looking like an empty handoff.
 
 **3. Handle the two exits that are not success.**
 

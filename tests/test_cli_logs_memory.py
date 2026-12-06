@@ -7,10 +7,19 @@ import json
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from gg_core.core.memory import MemoryHit
 
 run_mod = importlib.import_module("gg_core.cli.run")
 cmd_logs = run_mod.cmd_logs
+
+
+@pytest.fixture(autouse=True)
+def _known_home(tmp_path, monkeypatch):
+    """Memory-mode project existence is ``~/<project>``; keep it in tmp."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "proj").mkdir()
 
 
 def _hit(path: str = "/sessions/proj.json", snippet: str = "prior evidence"):
@@ -229,6 +238,106 @@ class TestNoPane:
         out = capsys.readouterr().out
         assert "Memory brief" in out and "docs" in out
         assert "Project:" not in out
+
+
+class TestUnknownProject:
+    """Memory mode must not turn a typo into an empty-success handoff."""
+
+    def test_no_pane_text_exits_3(self, capsys) -> None:
+        with patch.object(run_mod, "memory_recall") as recall:
+            assert cmd_logs("no-such-project-xyz", recall="q", no_pane=True) == 3
+        recall.assert_not_called()
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Session not found: no-such-project-xyz" in captured.err
+
+    def test_no_pane_json_exits_3(self, capsys) -> None:
+        with patch.object(run_mod, "memory_brief") as brief:
+            assert (
+                cmd_logs("no-such-project-xyz", brief=True, no_pane=True, as_json=True)
+                == 3
+            )
+        brief.assert_not_called()
+        assert json.loads(capsys.readouterr().out) == {
+            "project": "no-such-project-xyz",
+            "error": "session not found",
+        }
+
+    def test_pane_fallback_text_exits_3(self, capsys) -> None:
+        with (
+            patch.object(run_mod, "get_pane", return_value=None),
+            patch.object(run_mod, "resolve_agent", return_value="generic"),
+            patch.object(run_mod, "memory_recall") as recall,
+        ):
+            assert cmd_logs("no-such-project-xyz", recall="q") == 3
+        recall.assert_not_called()
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "Session not found: no-such-project-xyz" in captured.err
+
+    def test_pane_fallback_json_exits_3(self, capsys) -> None:
+        with (
+            patch.object(run_mod, "get_pane", return_value=None),
+            patch.object(run_mod, "resolve_agent", return_value="generic"),
+            patch.object(run_mod, "memory_brief") as brief,
+        ):
+            assert cmd_logs("no-such-project-xyz", brief=True, as_json=True) == 3
+        brief.assert_not_called()
+        assert json.loads(capsys.readouterr().out) == {
+            "project": "no-such-project-xyz",
+            "error": "session not found",
+        }
+
+    def test_known_project_without_a_pane_still_works(self, capsys) -> None:
+        with (
+            patch.object(run_mod, "get_pane", return_value=None),
+            patch.object(run_mod, "resolve_agent", return_value="generic"),
+            patch.object(run_mod, "memory_brief", return_value=("docs", None)) as brief,
+        ):
+            assert cmd_logs("proj", brief=True) == 0
+        brief.assert_called_once_with("proj")
+        assert "docs" in capsys.readouterr().out
+
+
+class TestWarningDedupe:
+    def test_same_warning_is_printed_and_stored_once(self, capsys) -> None:
+        with (
+            patch.object(
+                run_mod, "memory_recall", return_value=([], "memory unavailable")
+            ),
+            patch.object(
+                run_mod, "memory_brief", return_value=(None, "memory unavailable")
+            ),
+        ):
+            assert (
+                cmd_logs("proj", recall="q", brief=True, no_pane=True, as_json=True)
+                == 1
+            )
+        captured = capsys.readouterr()
+        assert captured.err.count("warning: memory unavailable") == 1
+        payload = json.loads(captured.out)
+        assert payload["memory"]["warnings"] == ["memory unavailable"]
+        assert payload["memory"]["recall_warning"] == "memory unavailable"
+        assert payload["memory"]["brief_warning"] == "memory unavailable"
+
+    def test_distinct_warnings_are_kept(self, capsys) -> None:
+        with (
+            patch.object(run_mod, "memory_recall", return_value=([], "recall failed")),
+            patch.object(run_mod, "memory_brief", return_value=(None, "brief failed")),
+        ):
+            assert cmd_logs("proj", recall="q", brief=True, no_pane=True) == 1
+        err = capsys.readouterr().err
+        assert err.count("warning: recall failed") == 1
+        assert err.count("warning: brief failed") == 1
+
+
+def test_recall_help_names_package_cap_and_no_pane() -> None:
+    from gg_core.cli.parser import RECALL_HELP
+
+    assert "local memory package" in RECALL_HELP
+    assert "on demand" in RECALL_HELP
+    assert "20 hits" in RECALL_HELP
+    assert "--no-pane" in RECALL_HELP and "exits 1" in RECALL_HELP
 
 
 class TestHitLabel:
