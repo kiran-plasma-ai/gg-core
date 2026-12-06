@@ -5,8 +5,12 @@ Provides a clean interface for tmux operations.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import os
+import tempfile
 import time
+import uuid
 from functools import lru_cache
 from pathlib import Path
 
@@ -231,6 +235,84 @@ def capture_pane(session: str, lines: int = 50) -> list[str]:
 
     all_lines = pane.capture_pane(start="-", join_wrapped=True, escape_sequences=True)
     return all_lines[-lines:] if len(all_lines) > lines else all_lines
+
+
+def paste_text(session: str, text: str) -> bool:
+    """Paste ``text`` into the pane without submitting it.
+
+    Uses a tmux paste buffer instead of ``send-keys``: the text travels as
+    UTF-8 through a private temp file and ``load-buffer``, so it never hits
+    shell quoting or ARG_MAX and a multi-hundred-KB message arrives in one
+    ``paste-buffer``. ``-p`` asks tmux for a bracketed paste where the agent
+    supports it, keeping embedded newlines inside the composer.
+
+    Keeping the paste and the submit separate lets the caller wait for a slow
+    TUI to ingest a long block before deciding when (and whether) to press
+    Enter.
+    """
+    pane = get_pane(session)
+    if not pane:
+        return False
+    if not text:
+        return True
+
+    buffer_name = f"gg-send-{os.getpid()}-{uuid.uuid4().hex[:12]}"
+    fd = -1
+    path: str | None = None
+    consumed = False
+    try:
+        fd, path = tempfile.mkstemp(prefix="gg-send-", suffix=".txt")
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1  # os.fdopen owns the descriptor now
+            fh.write(text.encode("utf-8"))
+
+        loaded = pane.cmd("load-buffer", "-b", buffer_name, path)
+        if loaded.returncode != 0:
+            logger.debug(
+                "load-buffer failed for %s: %s", session, " ".join(loaded.stderr)
+            )
+            return False
+
+        pasted = pane.cmd(
+            "paste-buffer", "-p", "-d", "-b", buffer_name, "-t", pane.pane_id
+        )
+        consumed = pasted.returncode == 0
+        if not consumed:
+            logger.debug(
+                "paste-buffer failed for %s: %s", session, " ".join(pasted.stderr)
+            )
+        return consumed
+    except (OSError, libtmux_exc.LibTmuxException) as e:
+        logger.debug("paste into %s failed: %s", session, e)
+        return False
+    finally:
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        if path is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+        if not consumed:
+            # A named buffer is exempt from buffer-limit; without this a
+            # failed paste would leave the message in tmux's buffer stack.
+            with contextlib.suppress(Exception):
+                pane.cmd("delete-buffer", "-b", buffer_name)
+
+
+def send_enter(session: str) -> bool:
+    """Press Enter as a key event (not a pasted carriage return).
+
+    A literal ``\r`` inside a pasted block can be swallowed by a TUI that is
+    still ingesting the paste; a real key event is what a human's Enter is.
+    """
+    pane = get_pane(session)
+    if not pane:
+        return False
+    try:
+        pane.send_keys("Enter", literal=False, enter=False)
+        return True
+    except Exception:
+        return False
 
 
 def send_keys(session: str, keys: str, *, literal: bool = False) -> bool:

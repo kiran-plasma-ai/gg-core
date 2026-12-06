@@ -122,14 +122,18 @@ gg wait caller --job build-42      # 0 DONE, 3 BLOCKED, 4 ESCALATE, 124 timeout
 
 A message longer than a one-liner, or one containing quotes, `$`, backticks or
 newlines, goes through `--stdin` (or `--file PATH`) instead of the argument:
-the shell never sees the text, so nothing is mangled. The 10k limit still
-applies and still refuses rather than truncating.
+the shell never sees the text, so nothing is mangled. There is no length
+limit: long briefs go through a tmux paste buffer in one operation, then the
+submit is a separate Enter whose effect is verified. A paste that lands in a
+composer without starting the turn is retried and, if it still fails, reported
+as an error instead of a false success.
 
 One caveat, measured rather than assumed: the newlines reach the terminal
-intact, but a single-line agent prompt can join them on submit. `omp` does
-(verified against its session JSONL: a multi-line brief arrives as one line),
-so a brief that depends on line structure should be written as numbered
-sentences, or saved to a file and named in the message for the target to read.
+intact and `omp` and `kimi` store them unchanged (verified against their
+session transcripts), but jcode's composer is single-line and concatenates
+pasted lines on submit. A brief that depends on line structure for jcode
+should be written as numbered sentences, or saved to a file and named in the
+message for the target to read.
 
 With `--reply-to caller`, the message carries an explicit instruction for the
 target to report back (success or failure) by piping the report through

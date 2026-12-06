@@ -29,7 +29,6 @@ from .._config import (
     DEFAULT_AGENT,
     LOG_DIR,
     LOG_PREFIX,
-    SEND_MESSAGE_MAX_LENGTH,
     SYSTEMD_SERVICE_TEMPLATE,
     TIMEOUT_DEFAULT,
     TIMEOUT_SYSTEMD,
@@ -40,7 +39,6 @@ from .._config import (
     get_agent_command,
 )
 from .._errors import (
-    MessageTooLong,
     SessionError,
     SessionExists,
     SessionNotFound,
@@ -56,7 +54,7 @@ from .dsh import (
 )
 from .extraction import detect_state_from_lines
 from .jcode import latest_jcode_session_id as jcode_latest_session_id
-from .tmux import get_tmux
+from .tmux import capture_pane, get_tmux, paste_text, send_enter
 from .validation import infer_agent, validate_agent, validate_project
 
 logger = logging.getLogger(__name__)
@@ -890,6 +888,98 @@ def restart_session(
     return True
 
 
+#: Seconds to let a TUI ingest a paste before Enter is meaningful.
+SUBMIT_SETTLE_BASE = 0.5
+#: Extra settle time per KB of message (a long paste takes longer to land).
+SUBMIT_SETTLE_PER_KB = 0.3
+#: Upper bound on the settle delay.
+SUBMIT_SETTLE_MAX = 3.0
+#: How long to watch for the turn to start after one Enter.
+SUBMIT_VERIFY_TIMEOUT = 5.0
+#: Extra Enter presses when the turn did not start.
+SUBMIT_ENTER_RETRIES = 2
+#: Bottom pane rows that count as the input composer.
+COMPOSER_ROWS = 6
+
+
+def _normalize_text(text: str) -> str:
+    """Collapse whitespace so wrapped pane text compares with the message."""
+    return " ".join(text.split())
+
+
+def _composer_still_holds(project: str, message: str) -> bool:
+    """True when the tail of ``message`` sits in the composer.
+
+    Only the bottom rows are inspected: a submitted message is echoed into the
+    transcript, so scanning the whole pane would report a delivered brief as
+    still pending. The composer is the last thing on screen.
+    """
+    tail = _normalize_text(message)[-40:]
+    if not tail:
+        return False
+    try:
+        rows = [
+            _normalize_text(row)
+            for row in capture_pane(project, lines=COMPOSER_ROWS)
+            if row.strip()
+        ]
+    except Exception:  # noqa: BLE001 - best-effort diagnosis only
+        return False
+    return any(tail in row for row in rows)
+
+
+def _latest_answer(project: str) -> list[str]:
+    """Last agent answer, used only as a "a turn ran" signal (never as proof)."""
+    try:
+        from .extraction import get_latest_response
+
+        return get_latest_response(project)
+    except Exception:  # noqa: BLE001 - display signal only
+        return []
+
+
+def _turn_started(project: str) -> bool:
+    """True once the target is working on the message we just submitted."""
+    try:
+        return is_working(project)
+    except Exception:  # noqa: BLE001 - detection failure is not a delivery failure
+        return False
+
+
+def _submit_message(project: str, message: str) -> bool:
+    """Press Enter until the turn starts; False when it never does.
+
+    Long pastes are the failure mode: a TUI ingesting a multi-KB block can
+    swallow a carriage return that arrived during the paste (observed on
+    jcode), leaving the brief in the composer with the session idle while the
+    sender believed it was delivered. So the text and the submit are separate
+    operations, Enter is a real key event, the settle time scales with the
+    message size, and a missed submit is retried before the caller is told
+    anything went wrong.
+    """
+    settle = min(
+        SUBMIT_SETTLE_BASE + len(message) / 1024 * SUBMIT_SETTLE_PER_KB,
+        SUBMIT_SETTLE_MAX,
+    )
+    time.sleep(settle)
+    baseline = _latest_answer(project)
+    for _attempt in range(SUBMIT_ENTER_RETRIES + 1):
+        if not send_enter(project):
+            return False
+        deadline = time.monotonic() + SUBMIT_VERIFY_TIMEOUT
+        while time.monotonic() < deadline:
+            if _turn_started(project):
+                return True
+            time.sleep(0.1)
+        # No working state. A new answer means the turn ran and finished
+        # between polls; an empty composer means the TUI consumed the text.
+        if _latest_answer(project) != baseline:
+            return True
+        if not _composer_still_holds(project, message):
+            return True
+    return False
+
+
 def send_command(project: str, message: str) -> None:
     """Send a command to a session.
 
@@ -909,17 +999,20 @@ def send_command(project: str, message: str) -> None:
         raise SessionNotFound(f"Session not running: {project}")
 
     # Sanitize message to prevent ANSI injection attacks
-    sanitized = ANSI_ESCAPE.sub("", message)
-    if len(sanitized) > SEND_MESSAGE_MAX_LENGTH:
-        # Refuse rather than cut: a silently truncated directive loses its
-        # tail and the agent acts on a partial instruction.
-        raise MessageTooLong(
-            f"message too long: {len(sanitized)} chars "
-            f"(limit {SEND_MESSAGE_MAX_LENGTH}); nothing sent. "
-            f"Shorten it and resend."
-        )
+    text = ANSI_ESCAPE.sub("", message).rstrip("\r\n")
+    if not text.strip():
+        raise ValidationError("empty message; nothing sent")
 
-    tmux.send_keys(project, sanitized, literal=True)
+    if not paste_text(project, text):
+        raise SessionError(f"could not paste into {project}")
+
+    if not _submit_message(project, text):
+        raise SessionError(
+            f"message not submitted: the text is in {project}'s composer but the "
+            f"turn did not start after {SUBMIT_ENTER_RETRIES + 1} Enter attempt(s). "
+            f"Press Enter in the session (gg attach {project}) or resend; the "
+            f"text was not lost."
+        )
 
 
 def list_sessions() -> list[str]:

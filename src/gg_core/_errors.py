@@ -46,6 +46,11 @@ class QuotaExceeded(GGError):
 
 
 class MessageTooLong(GGError):
-    """A message exceeded SEND_MESSAGE_MAX_LENGTH; nothing was sent."""
+    """Retained for API compatibility; ``gg send`` no longer enforces a limit.
+
+    Messages travel through a tmux paste buffer, which is bounded only by
+    memory, so the old 10,000-character guard was removed in 0.5.0. Code
+    that still catches this exception keeps working but will not see it.
+    """
 
     pass

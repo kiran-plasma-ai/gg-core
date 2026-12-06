@@ -274,8 +274,7 @@ class TestStartSession:
         mock_get_tmux.return_value = mock_tmux
 
         not_loaded = (
-            "Failed to reset-failed gg@p.service: "
-            "Unit gg@p.service not loaded."
+            "Failed to reset-failed gg@p.service: Unit gg@p.service not loaded."
         )
 
         def run_cmd_side_effect(cmd, *args, **kwargs):
@@ -318,9 +317,7 @@ class TestStartSession:
         mock_wait_for.return_value = True
 
         monkeypatch.setenv("HOME", str(tmp_path))
-        drop_in = (
-            tmp_path / ".config" / "systemd" / "user" / "gg@p.service.d"
-        )
+        drop_in = tmp_path / ".config" / "systemd" / "user" / "gg@p.service.d"
         drop_in.mkdir(parents=True)
         (drop_in / "sandbox.conf").write_text(
             '[Service]\nEnvironment="AGENT_CMD=/usr/bin/bwrap x /usr/bin/omp -c"\n'
@@ -512,18 +509,31 @@ class TestSendCommand:
     """Tests for send_command function."""
 
     @patch("gg_core.core.session.get_tmux")
-    def test_send_success(self, mock_get_tmux):
-        """Test successful command send."""
+    @patch("gg_core.core.session._composer_still_holds", return_value=True)
+    @patch("gg_core.core.session._latest_answer", return_value=[])
+    @patch("gg_core.core.session.send_enter", return_value=True)
+    @patch("gg_core.core.session.paste_text", return_value=True)
+    @patch("gg_core.core.session.time.sleep")
+    def test_send_success(
+        self,
+        _sleep,
+        mock_paste_text,
+        mock_send_enter,
+        _answer,
+        _composer,
+        mock_get_tmux,
+    ):
+        """Text and submit are separate operations, then the turn is verified."""
         mock_tmux = MagicMock()
         mock_tmux.has_session.return_value = True
-        mock_tmux.send_keys.return_value = None
         mock_get_tmux.return_value = mock_tmux
 
-        send_command("testproj", "echo hello")
+        # working once Enter lands
+        with patch.object(session_module, "_turn_started", return_value=True):
+            send_command("testproj", "echo hello")
 
-        mock_tmux.send_keys.assert_called_once_with(
-            "testproj", "echo hello", literal=True
-        )
+        mock_paste_text.assert_called_once_with("testproj", "echo hello")
+        mock_send_enter.assert_called_once_with("testproj")
 
     @patch("gg_core.core.session.get_tmux")
     def test_send_not_exists(self, mock_get_tmux):
@@ -539,6 +549,136 @@ class TestSendCommand:
         """Test sending to invalid project name."""
         with pytest.raises(ValidationError):
             send_command("invalid;name", "echo hello")
+
+
+class TestSubmitMessage:
+    """Regression: a long paste must actually start the turn.
+
+    A TUI ingesting a multi-KB paste can swallow the carriage return that
+    arrived during the paste, leaving the brief in the composer with the
+    session idle while the sender believes it was delivered.
+    """
+
+    def test_retries_enter_until_turn_starts(self):
+        from gg_core.core import session as sm
+
+        with (
+            patch.object(sm.time, "sleep"),
+            patch.object(sm, "SUBMIT_VERIFY_TIMEOUT", 0.02),
+            patch.object(sm, "_composer_still_holds", return_value=True),
+            patch.object(sm, "send_enter", return_value=True) as mock_enter,
+            # The first Enter is swallowed; the second one starts the turn.
+            patch.object(
+                sm,
+                "_turn_started",
+                side_effect=lambda _p: mock_enter.call_count >= 2,
+            ),
+        ):
+            assert sm._submit_message("proj", "brief") is True
+        assert mock_enter.call_count == 2
+
+    def test_fails_when_text_stays_in_composer(self):
+        from gg_core.core import session as sm
+
+        with (
+            patch.object(sm.time, "sleep"),
+            patch.object(sm, "SUBMIT_VERIFY_TIMEOUT", 0.02),
+            patch.object(sm, "_turn_started", return_value=False),
+            patch.object(sm, "_composer_still_holds", return_value=True),
+            patch.object(sm, "send_enter", return_value=True) as mock_enter,
+        ):
+            assert sm._submit_message("proj", "brief") is False
+        assert mock_enter.call_count == sm.SUBMIT_ENTER_RETRIES + 1
+
+    def test_composer_cleared_counts_as_submitted(self):
+        """A TUI that consumed the text without a visible turn is not a failure."""
+        from gg_core.core import session as sm
+
+        with (
+            patch.object(sm.time, "sleep"),
+            patch.object(sm, "SUBMIT_VERIFY_TIMEOUT", 0.02),
+            patch.object(sm, "_turn_started", return_value=False),
+            patch.object(sm, "_composer_still_holds", return_value=False),
+            patch.object(sm, "send_enter", return_value=True) as mock_enter,
+        ):
+            assert sm._submit_message("proj", "brief") is True
+        assert mock_enter.call_count == 1
+
+    def test_enter_failure_is_reported(self):
+        from gg_core.core import session as sm
+
+        with (
+            patch.object(sm.time, "sleep"),
+            patch.object(sm, "SUBMIT_VERIFY_TIMEOUT", 0.02),
+            patch.object(sm, "send_enter", return_value=False),
+        ):
+            assert sm._submit_message("proj", "brief") is False
+
+    def test_settle_grows_with_message_and_is_bounded(self):
+        from gg_core.core import session as sm
+
+        sleeps: list[float] = []
+        with (
+            patch.object(sm.time, "sleep", side_effect=sleeps.append),
+            patch.object(sm, "_turn_started", return_value=True),
+            patch.object(sm, "send_enter", return_value=True),
+        ):
+            sm._submit_message("proj", "small")
+            small = sleeps[0]
+            sleeps.clear()
+            sm._submit_message("proj", "x" * 8192)
+            large = sleeps[0]
+        assert small <= large <= sm.SUBMIT_SETTLE_MAX
+        assert small >= sm.SUBMIT_SETTLE_BASE
+
+    @patch("gg_core.core.session.get_tmux")
+    @patch("gg_core.core.session._submit_message", return_value=False)
+    @patch("gg_core.core.session.paste_text", return_value=True)
+    def test_send_command_raises_when_not_submitted(
+        self, _pasted, _submit, mock_get_tmux
+    ):
+        """Never report success while the brief sits unsubmitted."""
+        mock_tmux = MagicMock()
+        mock_tmux.has_session.return_value = True
+        mock_get_tmux.return_value = mock_tmux
+
+        with pytest.raises(SessionError, match="not submitted"):
+            send_command("testproj", "echo hello")
+
+    def test_composer_tail_ignores_whitespace(self):
+        from gg_core.core import session as sm
+
+        with patch.object(sm, "capture_pane", return_value=["  filler  text ok  "]):
+            assert sm._composer_still_holds("proj", "filler text ok") is True
+
+    def test_composer_check_ignores_transcript_echo(self):
+        """A delivered brief is echoed above the composer, not inside it."""
+        from gg_core.core import session as sm
+
+        rows = ["· turn 1 done", "", "  ⠇ working 3s", "", ""]
+        with patch.object(sm, "capture_pane", return_value=rows) as capture:
+            assert sm._composer_still_holds("proj", "filler text ok") is False
+        # Only the composer rows are read, so the transcript echo cannot match.
+        capture.assert_called_once_with("proj", lines=sm.COMPOSER_ROWS)
+
+    @patch("gg_core.core.session.get_tmux")
+    @patch("gg_core.core.session._submit_message", return_value=True)
+    @patch("gg_core.core.session.paste_text", return_value=True)
+    def test_long_message_reaches_paste_intact(
+        self, mock_paste, _submit, mock_get_tmux
+    ):
+        """A 200k-character brief is pasted whole, never truncated."""
+        base = "".join(
+            f'line {i} "quoted" $HOME `tick` árvíztűrő\n' for i in range(6000)
+        )
+        text = base[:199_999] + "Z"
+        assert len(text) == 200_000 and not text.endswith(("\n", "\r"))
+        mock_get_tmux.return_value.has_session.return_value = True
+
+        send_command("proj", text)
+
+        assert mock_paste.call_args.args == ("proj", text)
+        assert len(mock_paste.call_args.args[1]) == 200_000
 
 
 class TestDarwinSession:

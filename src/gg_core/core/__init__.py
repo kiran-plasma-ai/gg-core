@@ -77,7 +77,15 @@ from .status import (
     get_projects_status,
     wait_for_state,
 )
-from .tmux import Tmux, capture_pane, get_pane, get_tmux, send_keys
+from .tmux import (
+    Tmux,
+    capture_pane,
+    get_pane,
+    get_tmux,
+    paste_text,
+    send_enter,
+    send_keys,
+)
 from .validation import (
     DEFAULT_AGENT,
     infer_agent,
@@ -116,6 +124,8 @@ __all__ = [
     "get_tmux",
     "get_pane",
     "capture_pane",
+    "paste_text",
+    "send_enter",
     "send_keys",
     # Session
     "start_session",

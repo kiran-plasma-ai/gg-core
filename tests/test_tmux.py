@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gg_core._errors import TmuxError
-from gg_core.core.tmux import Tmux
+from gg_core.core.tmux import Tmux, paste_text, send_enter
 
 
 class TestTmux:
@@ -147,6 +147,84 @@ class TestTmuxSendKeys:
         tmux = Tmux()
         with pytest.raises(TmuxError, match="Session not found"):
             tmux.send_keys("nonexistent", "ls")
+
+
+class TestTmuxPasteText:
+    """The message path: exact UTF-8 through load-buffer + paste-buffer."""
+
+    @staticmethod
+    def _pane(calls, *, load_rc=0, paste_rc=0, captured=None):
+        pane = MagicMock()
+        pane.pane_id = "%7"
+
+        def cmd(name, *args):
+            calls.append((name, args))
+            if name == "load-buffer" and captured is not None:
+                captured["bytes"] = Path(args[-1]).read_bytes()
+            return MagicMock(
+                returncode=load_rc if name == "load-buffer" else paste_rc,
+                stderr=["boom"] if (load_rc or paste_rc) else [],
+            )
+
+        pane.cmd.side_effect = cmd
+        return pane
+
+    def test_paste_sends_exact_utf8_once(self):
+        calls: list[tuple[str, tuple]] = []
+        captured: dict[str, bytes] = {}
+        text = (
+            'line one\nline "two" $HOME `tick`\n'
+            "árvíztűrő tükörfúrógép " + "x" * 500
+        )
+        pane = self._pane(calls, captured=captured)
+        with patch("gg_core.core.tmux.get_pane", return_value=pane):
+            assert paste_text("proj", text) is True
+
+        assert captured["bytes"] == text.encode("utf-8")
+        names = [name for name, _ in calls]
+        assert names[:2] == ["load-buffer", "paste-buffer"]
+        paste_args = calls[1][1]
+        assert "-p" in paste_args and "-d" in paste_args
+        assert paste_args[-1] == "%7"
+        # The private temp file is removed after loading.
+        assert not Path(calls[0][1][-1]).exists()
+
+    def test_empty_text_is_a_noop(self):
+        calls: list[tuple[str, tuple]] = []
+        pane = self._pane(calls)
+        with patch("gg_core.core.tmux.get_pane", return_value=pane):
+            assert paste_text("proj", "") is True
+        pane.cmd.assert_not_called()
+
+    def test_load_failure_reports_false_and_cleans_buffer(self):
+        calls: list[tuple[str, tuple]] = []
+        pane = self._pane(calls, load_rc=1)
+        with patch("gg_core.core.tmux.get_pane", return_value=pane):
+            assert paste_text("proj", "hello") is False
+        assert [name for name, _ in calls] == ["load-buffer", "delete-buffer"]
+
+    def test_paste_failure_reports_false_and_cleans_buffer(self):
+        calls: list[tuple[str, tuple]] = []
+        pane = self._pane(calls, paste_rc=1)
+        with patch("gg_core.core.tmux.get_pane", return_value=pane):
+            assert paste_text("proj", "hello") is False
+        assert [name for name, _ in calls] == [
+            "load-buffer",
+            "paste-buffer",
+            "delete-buffer",
+        ]
+
+
+class TestTmuxSendEnter:
+    def test_enter_is_a_key_event_not_literal_text(self):
+        pane = MagicMock()
+        with patch("gg_core.core.tmux.get_pane", return_value=pane):
+            assert send_enter("proj") is True
+        pane.send_keys.assert_called_once_with("Enter", literal=False, enter=False)
+
+    def test_missing_pane_returns_false(self):
+        with patch("gg_core.core.tmux.get_pane", return_value=None):
+            assert send_enter("proj") is False
 
 
 class TestTmuxGetSessionInfo:

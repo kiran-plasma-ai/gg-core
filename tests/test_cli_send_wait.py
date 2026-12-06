@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gg_core import SessionState
-from gg_core._errors import MessageTooLong
+from gg_core._errors import SessionError
 from gg_core.core.extraction import detect_quota_error
 
 run_mod = importlib.import_module("gg_core.cli.run")
@@ -283,16 +283,16 @@ def test_queued_message_does_not_wait(clock, monkeypatch, capsys) -> None:
     assert "Queued message" in capsys.readouterr().out
 
 
-def test_over_long_message_is_refused_with_wait(monkeypatch) -> None:
+def test_send_failure_propagates_with_wait(monkeypatch) -> None:
     def explode(_p: str, _m: str) -> None:
-        raise MessageTooLong("too long")
+        raise SessionError("message not submitted")
 
     monkeypatch.setattr(run_mod, "_safe_full_state", lambda _p: SessionState.IDLE)
     monkeypatch.setattr(run_mod, "send_command", explode)
     monkeypatch.setattr(run_mod, "_deliver_queued", lambda _p: 0)
 
-    with pytest.raises(MessageTooLong):
-        run_mod.cmd_send("proj", "x" * 20000, wait=True, wait_timeout=5)
+    with pytest.raises(SessionError):
+        run_mod.cmd_send("proj", "do it", wait=True, wait_timeout=5)
 
 
 class TestEchoIsNotEvidence:

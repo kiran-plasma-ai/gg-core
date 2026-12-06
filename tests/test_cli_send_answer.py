@@ -216,76 +216,60 @@ class TestCmdAnswer:
         assert not (queue_env / "send-queue" / "proj.json").exists()
 
 
-class TestSendRefusesOverLimit:
-    """Item 2: gg send must refuse, never silently truncate."""
+class TestSendLongMessages:
+    """No 10k guard: long briefs are pasted whole through a tmux buffer."""
 
-    def test_send_command_raises_over_limit(self) -> None:
-        from gg_core import MessageTooLong
-        from gg_core._config import SEND_MESSAGE_MAX_LENGTH
-        from gg_core.core.session import send_command
-
-        tmux = MagicMock()
-        tmux.has_session.return_value = True
-        with (
-            patch("gg_core.core.session.get_tmux", return_value=tmux),
-            pytest.raises(MessageTooLong) as exc_info,
-        ):
-            send_command("proj", "x" * (SEND_MESSAGE_MAX_LENGTH + 1))
-        assert str(SEND_MESSAGE_MAX_LENGTH) in str(exc_info.value)
-        tmux.send_keys.assert_not_called()
-
-    def test_send_command_at_limit_sends(self) -> None:
-        from gg_core._config import SEND_MESSAGE_MAX_LENGTH
-        from gg_core.core.session import send_command
-
-        tmux = MagicMock()
-        tmux.has_session.return_value = True
-        with patch("gg_core.core.session.get_tmux", return_value=tmux):
-            send_command("proj", "x" * SEND_MESSAGE_MAX_LENGTH)
-        tmux.send_keys.assert_called_once()
-
-    def test_cmd_send_propagates_refusal(self, queue_env) -> None:
-        from gg_core import MessageTooLong
-        from gg_core._config import SEND_MESSAGE_MAX_LENGTH
-
-        with (
-            patch.object(run_mod, "detect_full_state", return_value=SessionState.IDLE),
-            patch.object(
-                run_mod,
-                "send_command",
-                side_effect=MessageTooLong(
-                    f"message too long: {SEND_MESSAGE_MAX_LENGTH + 1} chars "
-                    f"(limit {SEND_MESSAGE_MAX_LENGTH}); nothing sent."
-                ),
-            ),
-            pytest.raises(MessageTooLong),
-        ):
-            run_mod.cmd_send("proj", "x" * (SEND_MESSAGE_MAX_LENGTH + 1))
-
-    def test_over_limit_queued_message_skipped_not_blocking(
-        self, queue_env, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        from gg_core import MessageTooLong
-
-        (queue_env / "send-queue").mkdir()
-        (queue_env / "send-queue" / "proj.json").write_text(
-            json.dumps(["too long by far", "fine"])
+    @staticmethod
+    def _long_text(size: int = 200_000) -> str:
+        base = "".join(
+            f'line {i} "quoted" $HOME `tick` árvíztűrő\n' for i in range(6000)
         )
-        calls: list[str] = []
+        text = base[: size - 1] + "Z"
+        assert len(text) == size and not text.endswith(("\n", "\r"))
+        return text
 
-        def fake_send(_project: str, message: str) -> None:
-            if message == "too long by far":
-                raise MessageTooLong("message too long: 99999 chars (limit 10000)")
-            calls.append(message)
+    def test_send_command_200k_pastes_whole(self) -> None:
+        from gg_core.core import session as session_mod
 
+        tmux = MagicMock()
+        tmux.has_session.return_value = True
+        text = self._long_text()
+        with (
+            patch.object(session_mod, "get_tmux", return_value=tmux),
+            patch.object(session_mod, "paste_text", return_value=True) as pasted,
+            patch.object(session_mod, "send_enter", return_value=True),
+            patch.object(session_mod, "_turn_started", return_value=True),
+            patch.object(session_mod.time, "sleep"),
+        ):
+            session_mod.send_command("proj", text)
+        assert pasted.call_args.args == ("proj", text)
+
+    def test_stdin_200k_reaches_send_command_intact(
+        self, queue_env, monkeypatch
+    ) -> None:
+        import io
+
+        text = self._long_text()
+        monkeypatch.setattr("sys.stdin", io.StringIO(text + "\n"))
         with (
             patch.object(run_mod, "detect_full_state", return_value=SessionState.IDLE),
-            patch.object(run_mod, "send_command", side_effect=fake_send),
+            patch.object(run_mod, "send_command") as send_mock,
         ):
-            assert run_mod.cmd_send("proj", "new message") == 0
+            assert run_mod.cmd_send("proj", use_stdin=True) == 0
+        assert send_mock.call_args.args == ("proj", text)
 
-        assert calls == ["fine", "new message"]
-        assert "queued message dropped" in capsys.readouterr().err
+    def test_file_50k_reaches_send_command_intact(
+        self, queue_env, tmp_path
+    ) -> None:
+        text = self._long_text(50_000)
+        path = tmp_path / "brief.txt"
+        path.write_text(text, encoding="utf-8")
+        with (
+            patch.object(run_mod, "detect_full_state", return_value=SessionState.IDLE),
+            patch.object(run_mod, "send_command") as send_mock,
+        ):
+            assert run_mod.cmd_send("proj", file_path=str(path)) == 0
+        assert send_mock.call_args.args == ("proj", text)
 
 
 class TestReplyTo:
@@ -304,7 +288,6 @@ class TestReplyTo:
         assert "Do not poll" in message
         assert "succeeded or failed" in message
         assert "Report line from this brief" in message
-        assert "10k" in message
 
     def test_no_callback_without_flag(self, queue_env) -> None:
         with (
@@ -372,28 +355,6 @@ class TestMessageSources:
         ):
             assert run_mod.cmd_send("proj", use_stdin=True) == 0
         assert send_mock.call_args[0][1] == report
-
-    def test_over_limit_refused_from_stdin(self, queue_env, monkeypatch) -> None:
-        import io
-
-        from gg_core import MessageTooLong
-        from gg_core._config import SEND_MESSAGE_MAX_LENGTH
-        from gg_core.core import session as session_mod
-
-        monkeypatch.setattr(
-            "sys.stdin", io.StringIO("x" * (SEND_MESSAGE_MAX_LENGTH + 1))
-        )
-        tmux = MagicMock()
-        tmux.has_session.return_value = True
-        with (
-            patch.object(run_mod, "detect_full_state", return_value=SessionState.IDLE),
-            patch.object(run_mod, "send_command", session_mod.send_command),
-            patch("gg_core.core.session.get_tmux", return_value=tmux),
-            pytest.raises(MessageTooLong) as exc_info,
-        ):
-            run_mod.cmd_send("proj", use_stdin=True)
-        assert str(SEND_MESSAGE_MAX_LENGTH) in str(exc_info.value)
-        tmux.send_keys.assert_not_called()
 
     def test_no_source_refused(self, queue_env) -> None:
         from gg_core import ValidationError

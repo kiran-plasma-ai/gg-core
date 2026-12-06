@@ -30,7 +30,6 @@ from .._config import (
 )
 from .._errors import (
     GGError,
-    MessageTooLong,
     SessionError,
     SessionExists,
     SessionNotFound,
@@ -695,11 +694,7 @@ def _deliver_queued(project: str) -> int:
     _queue_clear(project)
     delivered = 0
     for message in queued:
-        try:
-            send_command(project, message)
-        except MessageTooLong as e:
-            print(f"error: queued message dropped: {e}", file=sys.stderr)
-            continue
+        send_command(project, message)
         delivered += 1
     return delivered
 
@@ -886,9 +881,8 @@ def _callback_instruction(target: str, job: str) -> str:
         f"Use exactly one of: 'JOB {job}: DONE', 'JOB {job}: BLOCKED' "
         f"(cannot proceed) or 'JOB {job}: ESCALATE' (a decision is needed). "
         f"Put any explanation after that line. Send it whether the task "
-        f"succeeded or failed. gg refuses messages over 10k characters. Do "
-        f"not poll or read the harness for the result; send the report and "
-        f"stop."
+        f"succeeded or failed. Do not poll or read the harness for the "
+        f"result; send the report and stop."
     )
 
 
@@ -898,8 +892,9 @@ def _resolve_message(
     """Resolve the message text from the argument, stdin, or a file.
 
     Exactly one source is required. A single trailing newline is dropped
-    (heredocs and editors add one); the rest of the text is preserved, and
-    the 10k guard in ``send_command`` applies to the result.
+    (heredocs and editors add one); the rest of the text is preserved. There
+    is no length limit: ``send_command`` pastes the text through a tmux
+    buffer, so long briefs arrive intact.
 
     Raises:
         ValidationError: no source, several sources, an unreadable file, or
@@ -993,8 +988,9 @@ def cmd_send(
 
     The message comes from the positional argument, ``--stdin``, or
     ``--file`` (exactly one). Standard input and files avoid the shell
-    quoting trap and carry newlines and quotes unchanged; the 10k guard
-    still applies and refuses rather than truncating.
+    quoting trap and carry newlines and quotes unchanged. Long messages are
+    pasted through a tmux buffer rather than typed with send-keys, so there
+    is no truncation and no 10k limit.
 
     When the session is awaiting input (an unanswered ask/approval form is
     up), typing would be swallowed by the form: the message is queued
