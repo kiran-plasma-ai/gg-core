@@ -1,1 +1,2 @@
 Bandit B108  # reviewed false positives: tmp-path fixtures in tests/ (test_dsh, test_extraction, test_status, test_tmux); rule-level entry because suppressions match rule titles, not paths
+GuardDog pypi package: threat-filesystem-autostart  # reviewed 2026-12-07: gg-core legitimately reads ~/.zshenv and ~/.profile for its PATH-integration check (src/gg_core/cli/run.py:2289) and kimi session logs (:1652); both are reads, not autostart writes
