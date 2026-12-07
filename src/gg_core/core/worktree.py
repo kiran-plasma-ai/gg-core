@@ -67,7 +67,7 @@ def branch_slug(branch: str) -> str:
     of the raw name is appended: the directory never collides silently.
     """
     slug = _SLUG_SAFE.sub("-", branch).strip("-.") or "branch"
-    digest = hashlib.sha1(branch.encode("utf-8")).hexdigest()[:_SLUG_HASH_LEN]
+    digest = hashlib.sha1(branch.encode("utf-8"), usedforsecurity=False).hexdigest()[:_SLUG_HASH_LEN]
     return f"{slug}-{digest}"
 
 
