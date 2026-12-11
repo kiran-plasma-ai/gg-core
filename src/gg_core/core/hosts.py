@@ -187,6 +187,20 @@ def check_host(host: HostConfig, *, timeout: int = 8) -> tuple[bool, str]:
     return False, detail[-1] if detail else "ssh failed"
 
 
+def remote_dir_expr(directory: str) -> str:
+    """Quote a remote working directory so ``~`` still expands.
+
+    ``shlex.quote("~/gg-core")`` yields ``'~/gg-core'``, and a tilde inside
+    single quotes is not expanded - the remote ``cd`` would fail. A leading
+    ``~/`` becomes ``"$HOME"/...``, the rest is quoted as usual.
+    """
+    if directory == "~":
+        return '"$HOME"'
+    if directory.startswith("~/"):
+        return '"$HOME"/' + shlex.quote(directory[2:])
+    return shlex.quote(directory)
+
+
 def fetch_remote_ps(host: HostConfig, *, timeout: int = 20) -> dict:
     """Run `gg ps --json` on a remote host and return its parsed payload.
 
@@ -197,7 +211,7 @@ def fetch_remote_ps(host: HostConfig, *, timeout: int = 20) -> dict:
         raise ValidationError("fetch_remote_ps is for remote hosts only")
     remote_cmd = "gg ps --json"
     if host.dir:
-        remote_cmd = f"cd {shlex.quote(host.dir)} && {remote_cmd}"
+        remote_cmd = f"cd {remote_dir_expr(host.dir)} && {remote_cmd}"
     try:
         result = subprocess.run(
             [

@@ -211,11 +211,56 @@ class TestRemoteDirQuoting:
     """A registry dir of ~/x must still expand on the remote side."""
 
     def test_tilde_is_not_single_quoted(self) -> None:
-        assert run_mod._remote_dir_expr("~/gg-core") == '"$HOME"/gg-core'
+        assert run_mod.remote_dir_expr("~/gg-core") == '"$HOME"/gg-core'
 
     def test_bare_tilde(self) -> None:
-        assert run_mod._remote_dir_expr("~") == '"$HOME"'
+        assert run_mod.remote_dir_expr("~") == '"$HOME"'
 
     def test_absolute_and_spaces(self) -> None:
-        assert run_mod._remote_dir_expr("/srv/gg") == "/srv/gg"
-        assert run_mod._remote_dir_expr("/srv/with space") == "'/srv/with space'"
+        assert run_mod.remote_dir_expr("/srv/gg") == "/srv/gg"
+        assert run_mod.remote_dir_expr("/srv/with space") == "'/srv/with space'"
+
+    def test_shared_with_hosts_module(self) -> None:
+        """run.py and hosts.py share one implementation."""
+        from gg_core.core import hosts
+
+        assert run_mod.remote_dir_expr is hosts.remote_dir_expr
+
+
+class TestFetchRemotePsTilde:
+    """fetch_remote_ps must expand ~/dir like the reply command does."""
+
+    def test_tilde_dir_expands_in_remote_cmd(self, hosts_env) -> None:
+        from unittest.mock import patch
+
+        from gg_core.core import hosts
+
+        host = hosts.HostConfig(name="gw", ssh="gw-alias", dir="~/gg-core")
+        captured = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            result = subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+            return result
+
+        with patch.object(hosts.subprocess, "run", side_effect=fake_run):
+            hosts.fetch_remote_ps(host)
+        remote_cmd = captured["cmd"][-1]
+        assert 'cd "$HOME"/gg-core' in remote_cmd
+        assert "'~/gg-core'" not in remote_cmd
+
+    def test_absolute_dir_still_quoted(self, hosts_env) -> None:
+        from unittest.mock import patch
+
+        from gg_core.core import hosts
+
+        host = hosts.HostConfig(name="gw", ssh="gw-alias", dir="/srv/with space")
+        captured = {}
+
+        def fake_run(cmd, **kwargs):
+            captured["cmd"] = cmd
+            return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+
+        with patch.object(hosts.subprocess, "run", side_effect=fake_run):
+            hosts.fetch_remote_ps(host)
+        assert "cd '/srv/with space'" in captured["cmd"][-1]

@@ -47,6 +47,7 @@ from ..core.hosts import (
     find_host,
     host_names,
     load_hosts,
+    remote_dir_expr,
 )
 from ..core.jcode import jcode_home
 from ..core.memory import memory_brief, memory_recall
@@ -757,20 +758,6 @@ def _parse_reply_target(spec: str) -> tuple[HostConfig | None, str]:
     return host, project
 
 
-def _remote_dir_expr(directory: str) -> str:
-    """Quote a remote working directory so ``~`` still expands.
-
-    ``shlex.quote("~/gg-core")`` yields ``'~/gg-core'``, and a tilde inside
-    single quotes is not expanded - the remote ``cd`` would fail. A leading
-    ``~/`` becomes ``"$HOME"/...``, the rest is quoted as usual.
-    """
-    if directory == "~":
-        return '"$HOME"'
-    if directory.startswith("~/"):
-        return '"$HOME"/' + shlex.quote(directory[2:])
-    return shlex.quote(directory)
-
-
 def _reply_command(target: str) -> tuple[str, str]:
     """Build the report-back command and the display name for ``target``.
 
@@ -786,7 +773,7 @@ def _reply_command(target: str) -> tuple[str, str]:
     if host is None:
         return remote_cmd, project
     if host.dir:
-        remote_cmd = f"cd {_remote_dir_expr(host.dir)} && {remote_cmd}"
+        remote_cmd = f"cd {remote_dir_expr(host.dir)} && {remote_cmd}"
     ssh_cmd = f"ssh -o BatchMode=yes {shlex.quote(host.ssh)} {shlex.quote(remote_cmd)}"
     return ssh_cmd, f"{host.name}:{project}"
 
@@ -2103,17 +2090,25 @@ def _wait_for_job(
     """Wait for a ``JOB <id>: DONE|BLOCKED|ESCALATE`` report to appear.
 
     Exit codes follow the job vocabulary: 0 DONE, 3 BLOCKED, 4 ESCALATE,
-    124 on timeout. A target that died before reporting yields 124, not a
-    callback: there is no supervisor here, so timeout plus state is the
-    boundary.
+    124 on timeout, 1 when the caller session disappears mid-wait (3 is
+    reserved for BLOCKED). A target that died before reporting yields 124,
+    not a callback: there is no supervisor here, so timeout plus state is
+    the boundary.
     """
-    start = time.time()
+    start = time.monotonic()
     while True:
         status = _job_status(project, job_id)
         if status is not None:
             print(f"{project}: JOB {job_id}: {status}")
             return {"DONE": 0, "BLOCKED": 3, "ESCALATE": 4}[status]
-        if timeout is not None and time.time() - start >= timeout:
+        if get_pane(project) is None:
+            print(
+                f"Session not found: {project} "
+                f"(the caller session ended before JOB {job_id} reported)",
+                file=sys.stderr,
+            )
+            return 1
+        if timeout is not None and time.monotonic() - start >= timeout:
             try:
                 state = detect_full_state(project).value
             except Exception:  # noqa: BLE001 - diagnosis must not raise

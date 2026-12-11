@@ -115,6 +115,17 @@ class TestWaitJob:
         with pytest.raises(ValidationError):
             run_mod.cmd_wait("caller", mode=None, job="bad id", timeout=1)
 
+    def test_caller_session_dying_mid_wait_exits_one(self, capsys) -> None:
+        """A caller that disappears while waiting must not hang forever."""
+        panes = iter([object(), None])  # alive on the first check, gone after
+        with (
+            patch.object(run_mod, "_job_status", return_value=None),
+            patch.object(run_mod, "get_pane", side_effect=lambda _p: next(panes)),
+        ):
+            code = run_mod.cmd_wait("caller", mode=None, job="j1", timeout=None)
+        assert code == 1
+        assert "not found" in capsys.readouterr().err
+
     def test_scan_ignores_other_ids_and_picks_latest(self) -> None:
         lines = [
             "JOB other: DONE",
