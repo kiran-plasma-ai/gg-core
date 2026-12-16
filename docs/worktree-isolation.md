@@ -125,9 +125,10 @@ Rejected alternatives:
   stops via `git worktree remove` (works for both wt-created and git-created
   worktrees), then runs `git worktree prune`. It refuses when the worktree is
   dirty (uncommitted changes or untracked files) unless `--force` is given, and
-  it never touches the branch itself. Empty legacy `GG_WORKTREE_ROOT` parent
-  directories are cleaned only strictly below that explicit root — never
-  `$HOME` or its ancestors; default sibling paths leave their parent alone.
+  it never touches the branch itself. Empty legacy parent directories are
+  cleaned only strictly below the old `~/gg-worktrees` root or an explicit
+  `GG_WORKTREE_ROOT` — never `$HOME` or its ancestors; default sibling paths
+  leave their parent alone.
 - `git worktree prune` runs after every successful removal, and `gg doctor`
   reports recorded worktrees whose path is gone or that the repo no longer
   registers (stale), so they can be pruned deliberately.

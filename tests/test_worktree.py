@@ -598,6 +598,23 @@ class TestReviewRegressions:
         assert not (env / "worktrees" / "proj").exists()
         assert (env / "worktrees").is_dir()
 
+    def test_default_legacy_empty_parent_directories_are_removed(self, env) -> None:
+        repo = _make_repo(env / "home" / "proj")
+        legacy = env / "home" / "gg-worktrees" / "proj" / wt.branch_slug("feat/x")
+        legacy.parent.mkdir(parents=True)
+        _git("worktree", "add", "-b", "feat/x", str(legacy), cwd=repo)
+        record = wt.WorktreeRecord(
+            project="proj", repo=str(repo), path=str(legacy),
+            branch="feat/x", created_at=0,
+        )
+        wt.record_worktree(record)
+
+        wt.remove_worktree(record)
+
+        assert not (env / "home" / "gg-worktrees" / "proj").exists()
+        assert (env / "home" / "gg-worktrees").is_dir()
+        assert (env / "home" / "proj").is_dir()
+
     def test_remove_never_deletes_home_or_parent_dirs(self, env, monkeypatch) -> None:
         _make_repo(env / "home" / "proj")
         record = wt.ensure_worktree("proj", "feat/x")

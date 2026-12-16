@@ -460,29 +460,41 @@ def remove_worktree(record: WorktreeRecord, *, force: bool = False) -> None:
     _remove_legacy_empty_parents(path)
 
 
+def _legacy_roots() -> list[Path]:
+    """Paths from the old default layout and explicit GG_WORKTREE_ROOT."""
+    roots: list[Path] = []
+    candidates = [Path.home() / "gg-worktrees", _legacy_root()]
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        resolved = candidate.resolve()
+        if resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
 def _remove_legacy_empty_parents(path: Path) -> None:
-    """Remove nested legacy `GG_WORKTREE_ROOT` parents, never HOME/ancestors."""
-    root = _legacy_root()
-    if root is None:
-        return
+    """Remove empty parents below legacy worktree roots, never HOME/ancestors."""
     home = Path.home().resolve()
-    if root == home or root == Path(root.anchor) or root in home.parents:
-        return
     try:
         target = path.resolve()
     except OSError:
         return
-    if target == root or root not in target.parents:
+    for root in _legacy_roots():
+        if root == home or root == Path(root.anchor) or root in home.parents:
+            continue
+        if target == root or root not in target.parents:
+            continue
+        parent = target.parent
+        while parent != root and root in parent.parents:
+            if parent == home or parent in home.parents:
+                return
+            try:
+                parent.rmdir()
+            except OSError:
+                return
+            parent = parent.parent
         return
-    parent = target.parent
-    while parent != root and root in parent.parents:
-        if parent == home or parent in home.parents:
-            return
-        try:
-            parent.rmdir()
-        except OSError:
-            return
-        parent = parent.parent
 
 
 def prune_repo(repo: Path) -> None:
