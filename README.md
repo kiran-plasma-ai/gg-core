@@ -52,7 +52,7 @@ gg logs myproject --recall "auth token rotation" --no-pane   # memory only
 # Cancel the running turn, keep the session (Escape for omp, C-c for jcode)
 gg interrupt myproject
 
-# List sessions
+# List sessions (alias: gg sessions)
 gg ps
 
 # Stop session

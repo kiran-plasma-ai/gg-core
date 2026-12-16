@@ -149,6 +149,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             force=args.force, timeout=args.timeout,
         ),
         "ps": lambda: cmd_ps(as_json=args.json, all_hosts=args.all),
+        "sessions": lambda: cmd_ps(as_json=args.json, all_hosts=args.all),
         "hosts": lambda: cmd_hosts(as_json=args.json),
         "wait": lambda: cmd_wait(
             args.project, mode=args.mode, timeout=args.timeout, job=args.job

@@ -34,6 +34,17 @@ class TestFmtDuration:
 
 
 class TestCmdPs:
+    def test_sessions_alias_parses_and_dispatches(self) -> None:
+        from gg_core.cli.parser import create_parser
+
+        args = create_parser().parse_args(["sessions", "--json", "--all"])
+        assert args.command == "sessions"
+        assert args.json is True
+        assert args.all is True
+        with patch.object(run_mod, "cmd_ps", return_value=0) as mock_ps:
+            assert run_mod._dispatch(args) == 0
+        mock_ps.assert_called_once_with(as_json=True, all_hosts=True)
+
     def test_empty(self, capsys: pytest.CaptureFixture[str]) -> None:
         with patch.object(run_mod, "list_sessions", return_value=[]):
             assert run_mod.cmd_ps() == 0

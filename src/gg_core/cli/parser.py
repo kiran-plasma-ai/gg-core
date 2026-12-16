@@ -120,7 +120,10 @@ def create_parser() -> argparse.ArgumentParser:
         help="Seconds to wait per session for idle before skipping (default 600)",
     )
 
-    s = sub.add_parser("ps", help="List all sessions with state and activity")
+    s = sub.add_parser(
+        "ps", aliases=["sessions"],
+        help="List all sessions with state and activity",
+    )
     s.add_argument("--json", action="store_true", help="Emit JSON instead of a table")
     s.add_argument(
         "--all", action="store_true",
