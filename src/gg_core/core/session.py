@@ -330,6 +330,14 @@ def start_session(
         logger.info(f"Started session '{project}' with {agent} (launchd)")
         return
 
+    try:
+        pruned = prune_stale_dropin_dirs()
+    except Exception as e:
+        logger.debug(f"Could not prune stale systemd drop-ins: {e}")
+    else:
+        if pruned:
+            logger.info(f"Pruned {len(pruned)} stale systemd drop-in(s): {', '.join(pruned)}")
+
     log_path = LOG_DIR / f"{LOG_PREFIX}{project}.log"
     try:
         log_path.write_text("")

@@ -989,6 +989,26 @@ class TestStaleSystemdUnits:
         monkeypatch.setenv("GG_STALE_UNIT_DAYS", "nope")
         assert session_module.stale_dropin_max_age_days() == 7
 
+    @patch("gg_core.core.session.get_tmux")
+    @patch("gg_core.core.session.run_cmd")
+    @patch("gg_core.core.session.wait_for")
+    def test_start_auto_prunes_stale_dropins(
+        self, mock_wait_for, mock_run_cmd, mock_get_tmux, tmp_path, monkeypatch
+    ):
+        mock_tmux = MagicMock()
+        mock_tmux.has_session.side_effect = [False, True]
+        mock_get_tmux.return_value = mock_tmux
+        mock_run_cmd.return_value = (True, "", "")
+        mock_wait_for.return_value = True
+        monkeypatch.setattr(session_module, "list_sessions", lambda: [])
+        stale = self._make_dropin(tmp_path, "stale", ["agent.conf"], 10)
+
+        start_session("p", "omp")
+
+        assert not stale.exists()
+        calls = [c.args[0] for c in mock_run_cmd.call_args_list]
+        assert ["systemctl", "--user", "reset-failed", "gg@stale.service"] in calls
+
     def test_doctor_reports_and_fixes_stale_dropins(self, tmp_path, monkeypatch, capsys):
         import importlib
 
