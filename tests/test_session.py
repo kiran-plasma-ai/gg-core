@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -918,6 +920,95 @@ class TestAgentPreference:
 
         assert session_module.recorded_agent("prefproj") is None
         assert session_module.agent_preference("prefproj") == "dsh"
+
+
+class TestStaleSystemdUnits:
+    """Discovers and prunes old gg@ instance drop-ins without racing live units."""
+
+    def _make_dropin(self, tmp_path, project, files, age_days):
+        directory = tmp_path / ".config" / "systemd" / "user" / f"gg@{project}.service.d"
+        directory.mkdir(parents=True)
+        for name in files:
+            (directory / name).write_text("x", encoding="utf-8")
+        old = time.time() - age_days * 86400
+        for path in [directory, *directory.iterdir()]:
+            os.utime(path, (old, old))
+        return directory
+
+    def test_detects_only_old_inactive_managed_dropins(self, tmp_path):
+        base = tmp_path / ".config" / "systemd" / "user"
+        old = self._make_dropin(tmp_path, "old", ["agent.conf"], 10)
+        work = self._make_dropin(tmp_path, "work", ["gg-worktree.conf"], 10)
+        self._make_dropin(tmp_path, "fresh", ["agent.conf"], 1)
+        self._make_dropin(tmp_path, "running", ["agent.conf"], 10)
+        self._make_dropin(tmp_path, "custom", ["agent.conf", "sandbox.conf"], 10)
+        template = base / "gg@.service.d"
+        template.mkdir()
+        (template / "agent.conf").write_text("x", encoding="utf-8")
+        old_ts = time.time() - 10 * 86400
+        os.utime(template / "agent.conf", (old_ts, old_ts))
+        os.utime(template, (old_ts, old_ts))
+
+        found = session_module.stale_dropin_dirs(now=time.time(), running={"running"})
+        assert [(project, path) for project, path in found] == [("old", old), ("work", work)]
+
+    def test_prune_removes_old_dropins_and_reloads_systemd(self, tmp_path, monkeypatch):
+        old = self._make_dropin(tmp_path, "old", ["agent.conf"], 10)
+        fresh = self._make_dropin(tmp_path, "fresh", ["agent.conf"], 1)
+        mock_run = MagicMock(return_value=(True, "", ""))
+        monkeypatch.setattr(session_module, "run_cmd", mock_run)
+
+        pruned = session_module.prune_stale_dropin_dirs(now=time.time(), running=set())
+
+        assert pruned == ["old"]
+        assert not old.exists()
+        assert fresh.exists()
+        calls = [c.args[0] for c in mock_run.call_args_list]
+        assert ["systemctl", "--user", "reset-failed", "gg@old.service"] in calls
+        assert ["systemctl", "--user", "daemon-reload"] in calls
+
+    def test_active_projects_parses_tmux_and_systemd(self, monkeypatch):
+        monkeypatch.setattr(session_module, "list_sessions", lambda: ["tmuxproj"])
+        mock_run = MagicMock(
+            return_value=(
+                True,
+                "gg@unitproj.service loaded active exited desc\n"
+                "gg@dead.service loaded inactive dead desc\n",
+                "",
+            )
+        )
+        monkeypatch.setattr(session_module, "run_cmd", mock_run)
+        assert session_module._active_projects() == {"tmuxproj", "unitproj"}
+
+        mock_run.return_value = (False, "", "no bus")
+        assert session_module._active_projects() is None
+
+    def test_age_threshold_reads_env_with_fallback(self, monkeypatch):
+        monkeypatch.setenv("GG_STALE_UNIT_DAYS", "14")
+        assert session_module.stale_dropin_max_age_days() == 14
+        monkeypatch.setenv("GG_STALE_UNIT_DAYS", "nope")
+        assert session_module.stale_dropin_max_age_days() == 7
+
+    def test_doctor_reports_and_fixes_stale_dropins(self, tmp_path, monkeypatch, capsys):
+        import importlib
+
+        old = self._make_dropin(tmp_path, "old", ["agent.conf"], 10)
+        monkeypatch.setattr(session_module, "list_sessions", lambda: [])
+        monkeypatch.setattr(
+            session_module, "run_cmd", MagicMock(return_value=(True, "", ""))
+        )
+        run_mod = importlib.import_module("gg_core.cli.run")
+        monkeypatch.setattr(run_mod, "DATA_DIR", tmp_path / "data")
+
+        run_mod.cmd_doctor(fix=False)
+        out = capsys.readouterr().out
+        assert "stale gg@ drop-in" in out
+        assert old.exists()
+
+        run_mod.cmd_doctor(fix=True)
+        out = capsys.readouterr().out
+        assert "Fixed: pruned 1 stale gg@ drop-in" in out
+        assert not old.exists()
 
 
 class TestServiceWrapper:

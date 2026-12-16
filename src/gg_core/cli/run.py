@@ -54,12 +54,16 @@ from ..core.session import (
     agent_preference,
     list_sessions,
     prepare_restart,
+    prune_stale_dropin_dirs,
     resolve_agent,
     resolve_project_agent,
     send_command,
     set_agent_preference,
+    stale_dropin_dirs,
+    stale_dropin_max_age_days,
     start_session,
     stop_session,
+    systemd_user_dir,
 )
 from ..core.status import detect_full_state, get_pending_question
 from ..core.tmux import capture_pane, get_pane, get_tmux, send_keys
@@ -1793,6 +1797,29 @@ def cmd_doctor(fix: bool = False) -> int:
             else:
                 fixes.append("Could not find service template source")
                 print("  → Could not fix: source not found")
+    if systemd_user_dir().is_dir():
+        if fix:
+            pruned = prune_stale_dropin_dirs()
+            if pruned:
+                fixes.append(f"pruned {len(pruned)} stale gg@ drop-in(s): {', '.join(pruned)}")
+                print(f"  → Fixed: pruned {len(pruned)} stale gg@ drop-in(s)")
+            else:
+                print("✓ systemd units: no stale gg@ drop-ins")
+        else:
+            stale_dropins = stale_dropin_dirs()
+            if stale_dropins:
+                names = ", ".join(project for project, _ in stale_dropins)
+                age = stale_dropin_max_age_days()
+                print(
+                    f"✗ systemd units: {len(stale_dropins)} stale gg@ drop-in(s) "
+                    f"older than {age:g}d ({names})"
+                )
+                issues.append(
+                    f"{len(stale_dropins)} stale gg@ systemd drop-in(s) older than {age:g}d "
+                    f"({names}); run gg doctor --fix"
+                )
+            else:
+                print("✓ systemd units: no stale gg@ drop-ins")
     tmux_path = shutil.which("tmux")
     if tmux_path:
         print(f"✓ tmux: {tmux_path}")

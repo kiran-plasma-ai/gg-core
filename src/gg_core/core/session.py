@@ -454,6 +454,138 @@ def stop_session(project: str) -> None:
     logger.info(f"Stopped session '{project}'")
 
 
+_STALE_DROPIN_DEFAULT_DAYS = 7.0
+_STALE_DROPIN_ENV = "GG_STALE_UNIT_DAYS"
+_MANAGED_DROPIN_FILES = frozenset({"agent.conf", "gg-worktree.conf"})
+_DROPIN_DIR_RE = re.compile(r"^gg@(?P<project>[A-Za-z0-9][A-Za-z0-9_-]{0,63})\.service\.d$")
+
+
+def systemd_user_dir() -> Path:
+    return Path.home() / ".config" / "systemd" / "user"
+
+
+def stale_dropin_max_age_days() -> float:
+    """Age threshold for pruning stale gg@ instance drop-ins (days)."""
+    raw = (os.environ.get(_STALE_DROPIN_ENV) or "").strip()
+    if not raw:
+        return _STALE_DROPIN_DEFAULT_DAYS
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning(f"Ignoring invalid {_STALE_DROPIN_ENV}={raw!r}; using {_STALE_DROPIN_DEFAULT_DAYS:g} days")
+        return _STALE_DROPIN_DEFAULT_DAYS
+    if value < 0:
+        logger.warning(f"Ignoring negative {_STALE_DROPIN_ENV}={raw!r}; using {_STALE_DROPIN_DEFAULT_DAYS:g} days")
+        return _STALE_DROPIN_DEFAULT_DAYS
+    return value
+
+
+def _active_projects() -> set[str] | None:
+    """Projects with a live tmux session or active systemd unit.
+
+    Returns None when systemd cannot be queried, so callers fail closed
+    rather than delete drop-ins of units they cannot prove inactive.
+    """
+    running: set[str] = set()
+    with contextlib.suppress(Exception):
+        running.update(list_sessions())
+    ok, stdout, _ = run_cmd(
+        ["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", "gg@*.service"],
+        timeout=TIMEOUT_SYSTEMD,
+        check=False,
+    )
+    if not ok:
+        return None
+    for line in stdout.splitlines():
+        parts = line.split()
+        if len(parts) < 3 or not parts[0].startswith("gg@") or not parts[0].endswith(".service"):
+            continue
+        if parts[2] == "active":
+            project = parts[0][3:-len(".service")]
+            if project:
+                running.add(project)
+    return running
+
+
+def stale_dropin_dirs(
+    *,
+    max_age_days: float | None = None,
+    now: float | None = None,
+    running: set[str] | None = None,
+) -> list[tuple[str, Path]]:
+    """Return inactive, gg-managed, old gg@<project>.service.d drop-in dirs.
+
+    A directory is only a candidate when it belongs to a valid project, its
+    project has no live tmux session or active systemd unit, every entry is a
+    gg-managed drop-in file, and its newest mtime is older than the threshold.
+    """
+    base = systemd_user_dir()
+    if not base.is_dir():
+        return []
+    if running is None:
+        running = _active_projects()
+        if running is None:
+            return []
+    age_days = stale_dropin_max_age_days() if max_age_days is None else max_age_days
+    cutoff = (time.time() if now is None else now) - max(age_days, 0.0) * 86400.0
+    stale: list[tuple[str, Path]] = []
+    for path in sorted(base.glob("gg@*.service.d")):
+        match = _DROPIN_DIR_RE.match(path.name)
+        if not match or not path.is_dir():
+            continue
+        project = match.group("project")
+        if project in running:
+            continue
+        try:
+            entries = list(path.iterdir())
+        except OSError:
+            continue
+        if any(entry.name not in _MANAGED_DROPIN_FILES or not entry.is_file() for entry in entries):
+            continue
+        try:
+            newest = max([path.stat().st_mtime] + [entry.stat().st_mtime for entry in entries])
+        except OSError:
+            continue
+        if newest > cutoff:
+            continue
+        stale.append((project, path))
+    return stale
+
+
+def prune_stale_dropin_dirs(
+    *,
+    max_age_days: float | None = None,
+    now: float | None = None,
+    running: set[str] | None = None,
+) -> list[str]:
+    """Remove stale gg@ instance drop-ins and reload/reset systemd units.
+
+    Returns the pruned project names. Unknown drop-in files are never deleted;
+    the directory is left alone instead.
+    """
+    candidates = stale_dropin_dirs(max_age_days=max_age_days, now=now, running=running)
+    pruned: list[str] = []
+    for project, path in candidates:
+        try:
+            for name in _MANAGED_DROPIN_FILES:
+                (path / name).unlink(missing_ok=True)
+            path.rmdir()
+        except OSError as e:
+            logger.debug(f"Could not prune stale drop-in {path}: {e}")
+            continue
+        pruned.append(project)
+    if pruned:
+        for project in pruned:
+            service = SYSTEMD_SERVICE_TEMPLATE.format(project=project)
+            run_cmd(
+                ["systemctl", "--user", "reset-failed", service],
+                timeout=TIMEOUT_SYSTEMD,
+                check=False,
+            )
+        run_cmd(["systemctl", "--user", "daemon-reload"], timeout=TIMEOUT_SYSTEMD, check=False)
+    return pruned
+
+
 RESTART_WAIT_TIMEOUT = 600.0
 RESTART_WAIT_INTERVAL = 2.0
 
