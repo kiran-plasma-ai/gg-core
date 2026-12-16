@@ -1,5 +1,3 @@
-"""CLI package."""
-
 from .parser import create_parser
 from .run import run
 
