@@ -70,7 +70,7 @@ a `gg stop`. An explicit agent still overrides it.
 One checkout per session, first class:
 
 ```bash
-gg start myrepo --worktree feat/x   # session runs in ~/gg-worktrees/myrepo/feat-x-<hash>
+gg start myrepo --worktree feat/x   # path from wt (Worktrunk) or ~/myrepo.feat-x without wt
 gg ps                              # DIR shows the worktree, --json adds worktree{path,branch}
 gg stop myrepo                     # worktree and its work stay
 gg stop myrepo --remove-worktree   # remove it (refused when dirty unless --force)

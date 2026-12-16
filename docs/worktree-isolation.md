@@ -19,29 +19,46 @@ nothing cleans up.
 
 ### Where worktrees live
 
-`${GG_WORKTREE_ROOT:-~/gg-worktrees}/<project>/<branch-slug>`.
+gg does not calculate a default path when Worktrunk is installed. Backend
+selection is `GG_WORKTREE_BACKEND=auto|worktrunk|git` (default `auto`):
+`auto` uses `wt` when it is on `PATH`, otherwise the git fallback.
 
-- `<project>` is the session's project name, so one command
-  (`ls ~/gg-worktrees/<project>`) answers "which checkouts does this project
-  own".
-- `<branch-slug>` is the branch with every character outside `[A-Za-z0-9._-]`
-  replaced by `-`; a trailing hash of the raw branch keeps slugs unique when
-  two branch names collapse to one slug.
-- Keeping them out of `~` (instead of `~/<project>-<branch>`) avoids polluting
-  the home directory and gives `git worktree prune` and `gg doctor` one root to
-  inspect. It also avoids colliding with a real `~/<project>-<branch>`
-  directory the user made by hand.
+- **Worktrunk backend (`wt`):** gg delegates path selection and creation to
+  `wt switch` and records the `path` from its `--format json` output. The user's
+  Worktrunk `worktree-path` configuration is therefore authoritative, and `wt`
+  sees worktrees gg creates (and vice versa: path-independent reuse reads
+  `git worktree list`, so externally created worktrees are reused too).
+- **Git fallback (no `wt`, or explicit `GG_WORKTREE_BACKEND=git`):** the
+  default is the Worktrunk-compatible sibling path
+  `~/<repo>.<sanitized-branch>`, where `/` and other path-unsafe characters in
+  the branch become `-` (for example `~/myrepo.feat-x`). On hosts without `wt`
+  (e.g. the gateway) this needs no configuration.
+- **Explicit legacy override (`GG_WORKTREE_ROOT`):** setting it restores
+  `${GG_WORKTREE_ROOT}/<project>/<branch-slug>` (old hash-suffix scheme) for
+  the git fallback and passes an explicit `--path` to `wt switch`. It is the
+  only path calculation gg performs, and is opt-in.
+- Detached commit-ish checkouts are created with git (`--detach`) at the
+  fallback/legacy path because `wt switch` operates on branches; a worktree
+  already detected at a path outside gg's fallback is still reused by
+  `git worktree list` lookup.
 
 ### Branch semantics
 
 | Input | Behaviour |
 |-------|-----------|
-| branch exists in the repo | `git worktree add <path> <branch>` (checkout) |
-| branch does not exist | `git worktree add -b <branch> <path> <repo HEAD>` (create) |
-| name is a commit-ish but no branch | `git worktree add --detach <path> <commit-ish>` (documented, no new branch) |
-| worktree already exists at the path | reuse when it is registered to the same branch, otherwise refuse |
+| branch exists in the repo | `wt switch <branch>` when wt is active; else `git worktree add <path> <branch>` |
+| branch does not exist | `wt switch --create --base HEAD <branch>` when wt is active; else `git worktree add -b <branch> <path>` |
+| name is a commit-ish but no branch | `git worktree add --detach <path> <commit-ish>` (documented, no new branch; git fallback even when wt is active) |
+| branch already has a worktree (any path) | reuse it: lookup is path-independent via `git worktree list`; the recorded path is authoritative |
+| branch is checked out in the primary repo (e.g. `main`) | refuse `SessionError` ("already used by worktree") |
+| target path exists and is not a worktree of this repo | refuse `SessionError` (wt reports it, or git pre-check) |
 | registered but the directory was deleted | prune the stale registration and recreate |
-| detached worktree at the path, same commit requested | reuse (compared by commit, not by branch name) |
+| detached worktree same commit requested | reuse (compared by commit, not by branch name) |
+
+`wt switch` is always invoked with `--no-cd` and `--no-hooks` (gg runs
+non-interactively from systemd/tmux, where unapproved project hooks abort) and
+never with `--yes`. Set `GG_WORKTREE_WT_HOOKS=1` to opt into project hooks;
+approval handling remains the user's responsibility.
 
 Branch names are validated with `git check-ref-format --branch` before use, so
 a branch name can never smuggle shell syntax or a path traversal into the path.
@@ -105,9 +122,12 @@ Rejected alternatives:
   the uncommitted work of that turn). The recorded worktree stays discoverable
   for the next `--worktree` start.
 - `gg stop <project> --remove-worktree` removes the worktree after the session
-  stops, then runs `git worktree prune`. It refuses when the worktree is dirty
-  (uncommitted changes or untracked files) unless `--force` is given, and it
-  never touches the branch itself.
+  stops via `git worktree remove` (works for both wt-created and git-created
+  worktrees), then runs `git worktree prune`. It refuses when the worktree is
+  dirty (uncommitted changes or untracked files) unless `--force` is given, and
+  it never touches the branch itself. Empty legacy `GG_WORKTREE_ROOT` parent
+  directories are cleaned only strictly below that explicit root — never
+  `$HOME` or its ancestors; default sibling paths leave their parent alone.
 - `git worktree prune` runs after every successful removal, and `gg doctor`
   reports recorded worktrees whose path is gone or that the repo no longer
   registers (stale), so they can be pruned deliberately.
@@ -139,6 +159,10 @@ Rejected alternatives:
 - No `--worktree` argument: identical behaviour, no drop-in written.
 - Sessions started before this change have no `worktree.conf`; they keep
   running in `~/<project>`.
+- Existing records created by older gg versions keep working: reuse is
+  path-independent through `git worktree list`, and the record's path stays
+  the session directory. New worktree creations follow the wt/fallback scheme
+  unless `GG_WORKTREE_ROOT` is set.
 - The documented manual recipe keeps working: a project named
   `<project>-<branch>` whose directory is a hand-made worktree is just a plain
   session, and `gg ps` shows it as before.

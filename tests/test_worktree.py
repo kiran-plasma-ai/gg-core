@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -43,28 +45,124 @@ def _make_repo(path: Path) -> Path:
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
-    """Isolate HOME, the worktree root and the record store."""
+    """Isolate HOME, force the git fallback backend and the record store."""
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("GG_WORKTREE_ROOT", str(tmp_path / "worktrees"))
+    monkeypatch.delenv("GG_WORKTREE_ROOT", raising=False)
+    monkeypatch.setenv("GG_WORKTREE_BACKEND", "git")
+    monkeypatch.delenv("GG_WORKTREE_WT_HOOKS", raising=False)
     monkeypatch.setattr(wt, "DATA_DIR", tmp_path / "data")
     return tmp_path
 
 
+def _install_fake_wt(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
+    """Put a fake `wt` on PATH; returns (bin_dir, call-log path)."""
+    bin_dir = tmp_path / "fake-bin"
+    bin_dir.mkdir()
+    log = tmp_path / "fake-wt.log"
+    script = bin_dir / "wt"
+    script.write_text(f"""#!{sys.executable}
+import json, os, subprocess, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+log = os.environ.get("FAKE_WT_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(args) + "\\n")
+
+raw_error = os.environ.get("FAKE_WT_ERROR")
+if raw_error:
+    sys.stderr.write(raw_error + "\\n")
+    sys.exit(1)
+if os.environ.get("FAKE_WT_BAD_JSON"):
+    print("not json")
+    sys.exit(0)
+if os.environ.get("FAKE_WT_OMIT_PATH"):
+    print(json.dumps({{"action": "created", "branch": "x"}}))
+    sys.exit(0)
+
+repo = None
+for i, arg in enumerate(args):
+    if arg == "-C" and i + 1 < len(args):
+        repo = args[i + 1]
+if "switch" not in args or repo is None:
+    sys.stderr.write("unsupported fake wt invocation\\n")
+    sys.exit(1)
+rest = args[args.index("switch") + 1:]
+branch = None
+path_override = None
+create = False
+i = 0
+value_opts = {{"--base", "--path", "--format", "-x", "--execute"}}
+while i < len(rest):
+    arg = rest[i]
+    if arg == "--create":
+        create = True
+        i += 1
+    elif arg in value_opts:
+        if arg == "--path":
+            path_override = rest[i + 1]
+        i += 2
+    elif arg.startswith("-"):
+        i += 1
+    else:
+        branch = arg
+        i += 1
+if branch is None:
+    sys.stderr.write("missing branch\\n")
+    sys.exit(1)
+repo_path = Path(repo)
+if path_override:
+    path = Path(path_override)
+else:
+    base = Path(os.environ.get("FAKE_WT_ROOT") or (repo_path.parent / "wt-worktrees"))
+    path = base / branch.replace("/", "-")
+path.parent.mkdir(parents=True, exist_ok=True)
+git_cmd = ["git", "-C", str(repo_path), "worktree", "add"]
+if create:
+    git_cmd += ["-b", branch]
+git_cmd += [str(path)]
+if not create:
+    git_cmd += [branch]
+result = subprocess.run(git_cmd, capture_output=True, text=True)
+if result.returncode != 0:
+    sys.stderr.write((result.stderr or result.stdout).strip() + "\\n")
+    sys.exit(1)
+print(json.dumps({{
+    "action": "created",
+    "branch": branch,
+    "path": str(path),
+    "created_branch": create,
+}}))
+""", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("FAKE_WT_LOG", str(log))
+    monkeypatch.setenv("FAKE_WT_ROOT", str(tmp_path / "wt-custom"))
+    return bin_dir, log
+
+
 class TestNaming:
-    def test_slug_is_stable_and_unique(self) -> None:
+    def test_legacy_slug_is_stable_and_unique(self) -> None:
         assert wt.branch_slug("feat/x") == wt.branch_slug("feat/x")
         assert wt.branch_slug("feat/x") != wt.branch_slug("feat-x")
 
-    def test_path_layout(self, env) -> None:
+    def test_fallback_path_is_sibling_worktrunk_default(self, env) -> None:
         path = wt.worktree_path("proj", "feat/x")
-        assert path.parent == env / "worktrees" / "proj"
-        assert path.name.startswith("feat-x-")
+        assert path == env / "home" / "proj.feat-x"
 
-    def test_root_override(self, env, monkeypatch) -> None:
+    def test_fallback_sanitization_is_deterministic(self) -> None:
+        assert wt.sanitize_branch("feat/x") == "feat-x"
+        assert wt.sanitize_branch("topic/one-two") == "topic-one-two"
+        assert wt.sanitize_branch("a+b@c") == "a+b@c"
+
+    def test_legacy_root_override_is_explicit_only(self, env, monkeypatch) -> None:
         monkeypatch.setenv("GG_WORKTREE_ROOT", str(env / "elsewhere"))
-        assert wt.worktree_root() == env / "elsewhere"
+        path = wt.worktree_path("proj", "feat/x")
+        assert path.parent == env / "elsewhere" / "proj"
+        assert path.name.startswith("feat-x-")
 
 
 class TestCreateAndReuse:
@@ -492,12 +590,190 @@ class TestReviewRegressions:
         assert second.path != first.path
         assert second.branch == "feature"
 
-    def test_empty_parent_directories_are_removed(self, env) -> None:
+    def test_legacy_empty_parent_directories_are_removed(self, env, monkeypatch) -> None:
+        monkeypatch.setenv("GG_WORKTREE_ROOT", str(env / "worktrees"))
         _make_repo(env / "home" / "proj")
         record = wt.ensure_worktree("proj", "feat/x")
         wt.remove_worktree(record)
         assert not (env / "worktrees" / "proj").exists()
+        assert (env / "worktrees").is_dir()
 
+    def test_remove_never_deletes_home_or_parent_dirs(self, env, monkeypatch) -> None:
+        _make_repo(env / "home" / "proj")
+        record = wt.ensure_worktree("proj", "feat/x")
+        wt.remove_worktree(record)
+        assert (env / "home").is_dir()
+        assert (env / "home" / "proj").is_dir()
+
+        home_root = env / "home"
+        monkeypatch.setenv("GG_WORKTREE_ROOT", str(home_root))
+        nested = home_root / "empty-parent" / "slug"
+        nested.mkdir(parents=True)
+        wt._remove_legacy_empty_parents(nested)
+        assert home_root.is_dir()
+        assert (home_root / "empty-parent").is_dir()
+
+
+class TestWorktrunkBackend:
+    def _setup_wt(self, env, monkeypatch, backend: str = "auto"):
+        _, log = _install_fake_wt(env, monkeypatch)
+        monkeypatch.setenv("GG_WORKTREE_BACKEND", backend)
+        repo = _make_repo(env / "home" / "proj")
+        return repo, log
+
+    def _calls(self, log: Path) -> list[list[str]]:
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+    def test_auto_detect_uses_wt_json_path(self, env, monkeypatch) -> None:
+        repo, log = self._setup_wt(env, monkeypatch, "auto")
+        record = wt.ensure_worktree("proj", "feat/x")
+        expected = env / "wt-custom" / "feat-x"
+        assert record.path == str(expected)
+        assert Path(record.path).is_dir()
+        assert record.branch == "feat/x"
+        assert record.repo == str(repo)
+        calls = self._calls(log)
+        assert len(calls) == 1
+        assert "--create" in calls[0]
+        assert calls[0][calls[0].index("--base") + 1] == "HEAD"
+        assert calls[0][-1] == "feat/x"
+
+    def test_explicit_git_backend_ignores_wt_on_path(self, env, monkeypatch) -> None:
+        _, log = self._setup_wt(env, monkeypatch, "git")
+        record = wt.ensure_worktree("proj", "feat/x")
+        assert record.path == str(env / "home" / "proj.feat-x")
+        assert self._calls(log) == []
+
+    def test_auto_without_wt_falls_back_to_git(self, env, monkeypatch) -> None:
+        _make_repo(env / "home" / "proj")
+        monkeypatch.setenv("GG_WORKTREE_BACKEND", "auto")
+        real_which = wt.shutil.which
+        monkeypatch.setattr(
+            wt.shutil,
+            "which",
+            lambda name: None if name == "wt" else real_which(name),
+        )
+        record = wt.ensure_worktree("proj", "feat/x")
+        assert record.path == str(env / "home" / "proj.feat-x")
+
+    def test_explicit_worktrunk_without_wt_is_validation_error(self, env, monkeypatch) -> None:
+        _make_repo(env / "home" / "proj")
+        monkeypatch.setenv("GG_WORKTREE_BACKEND", "worktrunk")
+        real_which = wt.shutil.which
+        monkeypatch.setattr(
+            wt.shutil,
+            "which",
+            lambda name: None if name == "wt" else real_which(name),
+        )
+        with pytest.raises(ValidationError, match="worktrunk"):
+            wt.ensure_worktree("proj", "feat/x")
+
+    def test_invalid_backend_is_validation_error(self, env, monkeypatch) -> None:
+        _make_repo(env / "home" / "proj")
+        monkeypatch.setenv("GG_WORKTREE_BACKEND", "svn")
+        with pytest.raises(ValidationError, match="GG_WORKTREE_BACKEND"):
+            wt.ensure_worktree("proj", "feat/x")
+
+    def test_existing_branch_uses_wt_without_create(self, env, monkeypatch) -> None:
+        repo, log = self._setup_wt(env, monkeypatch, "worktrunk")
+        _git("branch", "ready", cwd=repo)
+        record = wt.ensure_worktree("proj", "ready")
+        assert record.path == str(env / "wt-custom" / "ready")
+        assert record.branch == "ready"
+        calls = self._calls(log)
+        assert len(calls) == 1
+        assert "--create" not in calls[0]
+        assert "--base" not in calls[0]
+
+    def test_existing_worktree_reused_without_second_wt_call(self, env, monkeypatch) -> None:
+        _, log = self._setup_wt(env, monkeypatch, "worktrunk")
+        first = wt.ensure_worktree("proj", "feat/x")
+        (Path(first.path) / "scratch.txt").write_text("wip", encoding="utf-8")
+        second = wt.ensure_worktree("proj", "feat/x")
+        assert second.path == first.path
+        assert (Path(second.path) / "scratch.txt").read_text() == "wip"
+        assert len(self._calls(log)) == 1
+
+    def test_wt_creates_new_branch_from_head(self, env, monkeypatch) -> None:
+        repo, _ = self._setup_wt(env, monkeypatch, "worktrunk")
+        head = _git("rev-parse", "HEAD", cwd=repo)
+        record = wt.ensure_worktree("proj", "feature")
+        assert _git("rev-parse", "feature", cwd=repo) == head
+        assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=Path(record.path)) == "feature"
+
+    def test_wt_refuses_branch_checked_out_in_primary_repo(self, env, monkeypatch) -> None:
+        _, log = self._setup_wt(env, monkeypatch, "worktrunk")
+        with pytest.raises(SessionError, match="already used by worktree"):
+            wt.ensure_worktree("proj", "main")
+        assert self._calls(log) == []
+
+    def test_wt_path_occupied_by_foreign_directory_fails(self, env, monkeypatch) -> None:
+        self._setup_wt(env, monkeypatch, "worktrunk")
+        occupied = env / "wt-custom" / "feat-x"
+        occupied.mkdir(parents=True)
+        (occupied / "marker").write_text("x", encoding="utf-8")
+        with pytest.raises(SessionError):
+            wt.ensure_worktree("proj", "feat/x")
+        assert (occupied / "marker").exists()
+
+    def test_wt_error_output_becomes_session_error(self, env, monkeypatch) -> None:
+        self._setup_wt(env, monkeypatch, "worktrunk")
+        monkeypatch.setenv("FAKE_WT_ERROR", "✗ path is occupied by another branch")
+        with pytest.raises(SessionError, match="path is occupied"):
+            wt.ensure_worktree("proj", "feat/x")
+
+    def test_wt_invalid_json_is_session_error(self, env, monkeypatch) -> None:
+        self._setup_wt(env, monkeypatch, "worktrunk")
+        monkeypatch.setenv("FAKE_WT_BAD_JSON", "1")
+        with pytest.raises(SessionError, match="invalid JSON"):
+            wt.ensure_worktree("proj", "feat/x")
+
+    def test_wt_missing_path_is_session_error(self, env, monkeypatch) -> None:
+        self._setup_wt(env, monkeypatch, "worktrunk")
+        monkeypatch.setenv("FAKE_WT_OMIT_PATH", "1")
+        with pytest.raises(SessionError, match="no worktree path"):
+            wt.ensure_worktree("proj", "feat/x")
+
+    def test_wt_skips_hooks_by_default(self, env, monkeypatch) -> None:
+        _, log = self._setup_wt(env, monkeypatch, "worktrunk")
+        wt.ensure_worktree("proj", "feat/x")
+        args = self._calls(log)[0]
+        assert "--no-hooks" in args
+        assert "--yes" not in args
+        assert "-y" not in args
+
+    def test_wt_hooks_opt_in(self, env, monkeypatch) -> None:
+        _, log = self._setup_wt(env, monkeypatch, "worktrunk")
+        monkeypatch.setenv("GG_WORKTREE_WT_HOOKS", "1")
+        wt.ensure_worktree("proj", "feat/x")
+        args = self._calls(log)[0]
+        assert "--no-hooks" not in args
+        assert "--yes" not in args
+
+    def test_wt_legacy_root_override_passes_path(self, env, monkeypatch) -> None:
+        _, log = self._setup_wt(env, monkeypatch, "worktrunk")
+        legacy = env / "legacy"
+        monkeypatch.setenv("GG_WORKTREE_ROOT", str(legacy))
+        record = wt.ensure_worktree("proj", "feat/x")
+        expected = wt.worktree_path("proj", "feat/x")
+        assert Path(record.path) == expected
+        assert record.path.startswith(str(legacy))
+        args = self._calls(log)[0]
+        assert args[args.index("--path") + 1] == str(expected)
+
+    def test_detached_commit_uses_git_fallback_even_with_wt(self, env, monkeypatch) -> None:
+        repo, log = self._setup_wt(env, monkeypatch, "worktrunk")
+        sha = _git("rev-parse", "HEAD", cwd=repo)
+        record = wt.ensure_worktree("proj", sha)
+        assert record.branch == "(detached)"
+        assert record.path == str(env / "home" / f"proj.{sha}")
+        assert _git("rev-parse", "--abbrev-ref", "HEAD", cwd=Path(record.path)) == "HEAD"
+        assert self._calls(log) == []
+
+
+class TestReviewRegressionsTail:
     def test_force_without_remove_worktree_is_a_usage_error(
         self, env, capsys
     ) -> None:

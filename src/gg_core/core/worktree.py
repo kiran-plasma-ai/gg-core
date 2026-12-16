@@ -9,13 +9,17 @@ import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .._config import DATA_DIR
 from .._errors import SessionError, ValidationError
 from .validation import validate_project
 
 WORKTREE_ROOT_ENV = "GG_WORKTREE_ROOT"
+WORKTREE_BACKEND_ENV = "GG_WORKTREE_BACKEND"
+WORKTREE_WT_HOOKS_ENV = "GG_WORKTREE_WT_HOOKS"
 _SLUG_SAFE = re.compile(r"[^A-Za-z0-9._-]")
+_FALLBACK_SAFE = re.compile(r"[^A-Za-z0-9._+@-]")
 _SLUG_HASH_LEN = 8
 
 
@@ -28,21 +32,42 @@ class WorktreeRecord:
     created_at: int
 
 
-def worktree_root() -> Path:
+def _legacy_root() -> Path | None:
     override = os.environ.get(WORKTREE_ROOT_ENV)
-    if override:
-        return Path(override).expanduser().resolve()
-    return Path.home() / "gg-worktrees"
+    if not override:
+        return None
+    return Path(override).expanduser().resolve()
 
 
 def branch_slug(branch: str) -> str:
+    """Legacy slug (only used with the explicit GG_WORKTREE_ROOT override)."""
     slug = _SLUG_SAFE.sub("-", branch).strip("-.") or "branch"
     digest = hashlib.sha1(branch.encode("utf-8"), usedforsecurity=False).hexdigest()[:_SLUG_HASH_LEN]
     return f"{slug}-{digest}"
 
 
+def sanitize_branch(branch: str) -> str:
+    """Worktrunk-compatible fallback path component: branch `/` segments -> `-`."""
+    safe = _FALLBACK_SAFE.sub("-", branch).strip("-.") or "branch"
+    return "branch" if safe in {".", ".."} else safe
+
+
+def fallback_worktree_path(project: str, branch: str, repo: Path | None = None) -> Path:
+    """Path for the git fallback (and explicit GG_WORKTREE_ROOT legacy override).
+
+    When `wt` is available it decides the path; this is only used when gg
+    creates a worktree itself (git backend or detached commit-ish).
+    """
+    override = _legacy_root()
+    if override is not None:
+        return override / project / branch_slug(branch)
+    target = repo if repo is not None else project_dir(project)
+    return target.parent / f"{target.name}.{sanitize_branch(branch)}"
+
+
 def worktree_path(project: str, branch: str) -> Path:
-    return worktree_root() / project / branch_slug(branch)
+    """Fallback path helper; wt-selected paths are always read from wt JSON."""
+    return fallback_worktree_path(project, branch)
 
 
 def _record_path(project: str) -> Path:
@@ -99,6 +124,29 @@ def recorded_session_dir(project: str) -> Path | None:
 
 def project_dir(project: str) -> Path:
     return Path.home() / project
+
+
+def worktree_backend() -> str:
+    """Resolve the worktree backend: `worktrunk` (wt) or `git`."""
+    raw = (os.environ.get(WORKTREE_BACKEND_ENV) or "auto").strip().lower()
+    if raw in ("", "auto"):
+        return "worktrunk" if shutil.which("wt") is not None else "git"
+    if raw in ("worktrunk", "wt"):
+        if shutil.which("wt") is None:
+            raise ValidationError(
+                f"{WORKTREE_BACKEND_ENV}={raw}: worktrunk (wt) is not on PATH"
+            )
+        return "worktrunk"
+    if raw == "git":
+        return "git"
+    raise ValidationError(
+        f"invalid {WORKTREE_BACKEND_ENV}={raw!r}; expected auto, worktrunk, or git"
+    )
+
+
+def _wt_hooks_enabled() -> bool:
+    raw = (os.environ.get(WORKTREE_WT_HOOKS_ENV) or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
 
 
 def _git(*args: str, cwd: Path) -> tuple[bool, str]:
@@ -179,62 +227,212 @@ def _same_commit(repo: Path, worktree: Path, rev: str) -> bool:
     return head_ok and rev_ok and head == target
 
 
+def _prune_missing(repo: Path, existing: dict[str, str]) -> dict[str, str]:
+    if any(not Path(path).is_dir() for path in existing):
+        prune_repo(repo)
+        return _repo_worktrees(repo)
+    return existing
+
+
+def _find_branch_path(existing: dict[str, str], branch: str) -> str | None:
+    for real_path, found_branch in existing.items():
+        if found_branch == branch:
+            return real_path
+    return None
+
+
+def _find_detached_path(repo: Path, existing: dict[str, str], rev: str) -> str | None:
+    repo_real = os.path.realpath(repo)
+    for real_path, found_branch in existing.items():
+        if real_path == repo_real or found_branch != "(detached)":
+            continue
+        if not Path(real_path).is_dir():
+            continue
+        if _same_commit(repo, Path(real_path), rev):
+            return real_path
+    return None
+
+
+def _reuse_record(project: str, repo: Path, path_string: str, branch: str) -> WorktreeRecord:
+    previous = recorded_worktree(project)
+    chosen = path_string
+    if previous is not None and os.path.realpath(previous.path) == os.path.realpath(path_string):
+        chosen = previous.path
+    created_at = (
+        previous.created_at
+        if previous is not None
+        and os.path.realpath(previous.path) == os.path.realpath(chosen)
+        else int(time.time())
+    )
+    record = WorktreeRecord(
+        project=project, repo=str(repo), path=chosen,
+        branch=branch, created_at=created_at,
+    )
+    record_worktree(record)
+    return record
+
+
+def _new_record(project: str, repo: Path, path: Path, branch: str) -> WorktreeRecord:
+    record = WorktreeRecord(
+        project=project, repo=str(repo), path=str(path),
+        branch=branch, created_at=int(time.time()),
+    )
+    record_worktree(record)
+    return record
+
+
+def _check_target_conflict(repo: Path, path: Path, existing: dict[str, str], branch: str) -> None:
+    real = os.path.realpath(path)
+    if real == os.path.realpath(repo):
+        raise SessionError(f"branch '{branch}' is already used by worktree at {repo}")
+    if real in existing:
+        found = existing[real] or "(detached)"
+        raise SessionError(
+            f"{path} is already a worktree of {repo} for '{found}', not '{branch}'. "
+            f"Remove it first (gg stop <project> --remove-worktree) or pick the branch that is already there."
+        )
+    if path.exists():
+        raise SessionError(
+            f"{path} exists and is not a worktree of {repo}. Move it aside or "
+            f"pick another branch."
+        )
+
+
+def _parse_wt_switch_output(stdout: str) -> dict[str, Any]:
+    text = (stdout or "").strip()
+    if not text:
+        raise SessionError("wt switch produced no JSON output")
+    payload: Any = None
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        for line in reversed(text.splitlines()):
+            candidate = line.strip()
+            if not candidate.startswith("{"):
+                continue
+            try:
+                payload = json.loads(candidate)
+                break
+            except json.JSONDecodeError:
+                continue
+    if not isinstance(payload, dict):
+        raise SessionError(f"wt switch returned invalid JSON: {text[:200]}")
+    return payload
+
+
+def _wt_switch(
+    repo: Path,
+    branch: str,
+    *,
+    create: bool,
+    explicit_path: Path | None,
+    existing: dict[str, str],
+) -> Path:
+    wt_bin = shutil.which("wt")
+    if wt_bin is None:
+        raise ValidationError("worktrunk (wt) is not on PATH")
+    if explicit_path is not None:
+        _check_target_conflict(repo, explicit_path, existing, branch)
+        try:
+            explicit_path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise ValidationError(f"cannot create worktree directory {explicit_path.parent}: {e}") from e
+    cmd = [wt_bin, "-C", str(repo), "switch"]
+    if create:
+        cmd += ["--create", "--base", "HEAD"]
+    if explicit_path is not None:
+        cmd += ["--path", str(explicit_path)]
+    cmd += ["--no-cd"]
+    if not _wt_hooks_enabled():
+        cmd += ["--no-hooks"]
+    cmd += ["--format", "json", branch]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise SessionError(f"wt switch failed for '{branch}': {e}") from e
+    if result.returncode != 0:
+        detail = ((result.stderr or "") + (result.stdout or "")).strip()
+        last = detail.splitlines()[-1] if detail else f"exit {result.returncode}"
+        raise SessionError(f"wt switch failed for '{branch}': {last}")
+    payload = _parse_wt_switch_output(result.stdout or "")
+    raw_path = payload.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        detail = (result.stderr or "").strip()
+        suffix = f" ({detail})" if detail else ""
+        raise SessionError(f"wt switch returned no worktree path for '{branch}'{suffix}")
+    path = Path(raw_path.strip())
+    if not path.is_absolute():
+        path = (repo / path).resolve()
+    if not path.is_dir():
+        raise SessionError(f"wt switch reported missing worktree path: {path}")
+    if os.path.realpath(path) == os.path.realpath(repo):
+        raise SessionError(f"branch '{branch}' is already used by worktree at {repo}")
+    return path
+
+
 def ensure_worktree(project: str, branch: str) -> WorktreeRecord:
     validate_project(project)
     repo = _require_repo(project)
     branch = validate_branch(branch, repo=repo)
-    path = worktree_path(project, branch)
-    existing = _repo_worktrees(repo)
-    real = os.path.realpath(path)
+    backend = worktree_backend()
+    existing = _prune_missing(repo, _repo_worktrees(repo))
 
-    if real in existing and not path.is_dir():
-        prune_repo(repo)
-        existing = _repo_worktrees(repo)
-
-    if real in existing:
-        found = existing[real] or "(detached)"
-        if found != branch and not (found == "(detached)" and _same_commit(repo, path, branch)):
-            raise SessionError(
-                f"{path} is already a worktree of {repo} for '{found}', not '{branch}'. "
-                f"Remove it first (gg stop <project> --remove-worktree) or pick the branch that is already there."
+    branch_is_local = _branch_exists(branch, repo=repo)
+    if branch_is_local:
+        found = _find_branch_path(existing, branch)
+        if found is not None:
+            if os.path.realpath(found) == os.path.realpath(repo):
+                raise SessionError(f"branch '{branch}' is already used by worktree at {repo}")
+            return _reuse_record(project, repo, found, branch)
+        explicit = fallback_worktree_path(project, branch, repo) if _legacy_root() is not None else None
+        if backend == "worktrunk":
+            path = _wt_switch(
+                repo, branch, create=False, explicit_path=explicit, existing=existing,
             )
-        previous = recorded_worktree(project)
-        record = WorktreeRecord(
-            project=project, repo=str(repo), path=str(path),
-            branch=found if found == "(detached)" else branch,
-            created_at=(previous.created_at if previous is not None and previous.path == str(path) else int(time.time())),
-        )
-        record_worktree(record)
-        return record
+            return _new_record(project, repo, path, branch)
+        path = fallback_worktree_path(project, branch, repo)
+        _check_target_conflict(repo, path, existing, branch)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise ValidationError(f"cannot create worktree directory {path.parent}: {e}") from e
+        ok, out = _git("worktree", "add", "--", str(path), branch, cwd=repo)
+        if not ok:
+            raise SessionError(f"git worktree add failed for '{branch}': {out}")
+        return _new_record(project, repo, path, branch)
 
-    if path.exists():
-        raise SessionError(
-            f"{path} exists and is not a worktree of {repo}. Move it aside or "
-            f"pick another branch (the path is derived from the branch name)."
-        )
+    commit_ish, _ = _git("rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}", cwd=repo)
+    if commit_ish:
+        found = _find_detached_path(repo, existing, branch)
+        if found is not None:
+            return _reuse_record(project, repo, found, "(detached)")
+        path = fallback_worktree_path(project, branch, repo)
+        _check_target_conflict(repo, path, existing, branch)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise ValidationError(f"cannot create worktree directory {path.parent}: {e}") from e
+        ok, out = _git("worktree", "add", "--detach", "--", str(path), branch, cwd=repo)
+        if not ok:
+            raise SessionError(f"git worktree add --detach failed for '{branch}': {out}")
+        return _new_record(project, repo, path, "(detached)")
 
+    explicit = fallback_worktree_path(project, branch, repo) if _legacy_root() is not None else None
+    if backend == "worktrunk":
+        path = _wt_switch(
+            repo, branch, create=True, explicit_path=explicit, existing=existing,
+        )
+        return _new_record(project, repo, path, branch)
+    path = fallback_worktree_path(project, branch, repo)
+    _check_target_conflict(repo, path, existing, branch)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise ValidationError(f"cannot create worktree directory {path.parent}: {e}") from e
-
-    if _branch_exists(branch, repo=repo):
-        ok, out = _git("worktree", "add", "--", str(path), branch, cwd=repo)
-    else:
-        exists, _ = _git("rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}", cwd=repo)
-        if exists:
-            ok, out = _git("worktree", "add", "--detach", "--", str(path), branch, cwd=repo)
-            branch = "(detached)"
-        else:
-            ok, out = _git("worktree", "add", "-b", branch, "--", str(path), cwd=repo)
+    ok, out = _git("worktree", "add", "-b", branch, "--", str(path), cwd=repo)
     if not ok:
         raise SessionError(f"git worktree add failed for '{branch}': {out}")
-
-    record = WorktreeRecord(
-        project=project, repo=str(repo), path=str(path), branch=branch, created_at=int(time.time()),
-    )
-    record_worktree(record)
-    return record
+    return _new_record(project, repo, path, branch)
 
 
 def worktree_dirty(record: WorktreeRecord) -> bool:
@@ -259,13 +457,27 @@ def remove_worktree(record: WorktreeRecord, *, force: bool = False) -> None:
         raise SessionError(f"git worktree remove failed for {path}: {out}")
     clear_worktree_record(record.project)
     prune_repo(Path(record.repo))
-    _remove_empty_parents(path)
+    _remove_legacy_empty_parents(path)
 
 
-def _remove_empty_parents(path: Path) -> None:
-    root = worktree_root()
-    parent = path.parent
+def _remove_legacy_empty_parents(path: Path) -> None:
+    """Remove nested legacy `GG_WORKTREE_ROOT` parents, never HOME/ancestors."""
+    root = _legacy_root()
+    if root is None:
+        return
+    home = Path.home().resolve()
+    if root == home or root == Path(root.anchor) or root in home.parents:
+        return
+    try:
+        target = path.resolve()
+    except OSError:
+        return
+    if target == root or root not in target.parents:
+        return
+    parent = target.parent
     while parent != root and root in parent.parents:
+        if parent == home or parent in home.parents:
+            return
         try:
             parent.rmdir()
         except OSError:

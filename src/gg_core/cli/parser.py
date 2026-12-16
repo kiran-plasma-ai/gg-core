@@ -35,7 +35,8 @@ def create_parser() -> argparse.ArgumentParser:
             "  linked worktree of ~/<project> (created if missing, reused if\n"
             "  present), so a second session never shares an index:\n"
             "\n"
-            "    gg start myrepo --worktree feat/x     # ~/gg-worktrees/myrepo/feat-x-<hash>\n"
+            "    gg start myrepo --worktree feat/x     # path chosen by wt (Worktrunk)\n"
+            "                                         # or ~/myrepo.feat-x without wt\n"
             "    gg ps                                 # DIR shows the worktree\n"
             "    gg stop myrepo                        # worktree and its work stay\n"
             "    gg stop myrepo --remove-worktree      # remove it (dirty: --force)\n"
@@ -68,7 +69,8 @@ def create_parser() -> argparse.ArgumentParser:
         "--worktree", metavar="BRANCH", default=None,
         help=(
             "Run the session in a linked git worktree of ~/<project> instead "
-            "of the repo itself (created or reused; see docs/worktree-isolation.md)"
+            "of the repo itself (created or reused via Worktrunk if installed, "
+            "else git fallback; see docs/worktree-isolation.md)"
         ),
     )
     s.add_argument(
@@ -343,7 +345,8 @@ def create_parser() -> argparse.ArgumentParser:
         "--worktree", metavar="BRANCH", default=None,
         help=(
             "Start in a linked git worktree of ~/<project> (created or "
-            "reused). Without it, connect resumes the project's recorded "
+            "reused via Worktrunk when installed, else git fallback). "
+            "Without it, connect resumes the project's recorded "
             "worktree if it still exists"
         ),
     )
