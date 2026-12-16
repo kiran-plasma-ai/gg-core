@@ -967,7 +967,7 @@ class TestStaleSystemdUnits:
         assert ["systemctl", "--user", "reset-failed", "gg@old.service"] in calls
         assert ["systemctl", "--user", "daemon-reload"] in calls
 
-    def test_active_projects_parses_tmux_and_systemd(self, monkeypatch):
+    def test_running_tmux_and_systemd_unit_states(self, monkeypatch):
         monkeypatch.setattr(session_module, "list_sessions", lambda: ["tmuxproj"])
         mock_run = MagicMock(
             return_value=(
@@ -978,10 +978,50 @@ class TestStaleSystemdUnits:
             )
         )
         monkeypatch.setattr(session_module, "run_cmd", mock_run)
-        assert session_module._active_projects() == {"tmuxproj", "unitproj"}
+        assert session_module._running_tmux_projects() == {"tmuxproj"}
+        assert session_module._systemd_unit_states() == {
+            "unitproj": "active",
+            "dead": "inactive",
+        }
 
+        def _broken():
+            raise RuntimeError("no tmux")
+
+        monkeypatch.setattr(session_module, "list_sessions", _broken)
+        assert session_module._running_tmux_projects() is None
         mock_run.return_value = (False, "", "no bus")
-        assert session_module._active_projects() is None
+        assert session_module._systemd_unit_states() is None
+
+    def test_prune_stops_active_unit_without_tmux_but_keeps_bwrapped(self, tmp_path, monkeypatch):
+        stale = self._make_dropin(tmp_path, "marketwatch", ["agent.conf"], 10)
+        bwrapped = self._make_dropin(
+            tmp_path,
+            "gg-docent",
+            ["agent.conf", "sandbox.conf", "sandbox.conf.bak-20261130"],
+            10,
+        )
+        mock_run = MagicMock(
+            return_value=(
+                True,
+                "gg@marketwatch.service loaded active exited desc\n"
+                "gg@gg-docent.service loaded active exited desc\n",
+                "",
+            )
+        )
+        monkeypatch.setattr(session_module, "run_cmd", mock_run)
+
+        pruned = session_module.prune_stale_dropin_dirs(
+            now=time.time(), running={"gg-docent"}
+        )
+
+        assert pruned == ["marketwatch"]
+        assert not stale.exists()
+        assert (bwrapped / "agent.conf").exists()
+        assert (bwrapped / "sandbox.conf").exists()
+        calls = [c.args[0] for c in mock_run.call_args_list]
+        assert ["systemctl", "--user", "stop", "gg@marketwatch.service"] in calls
+        assert ["systemctl", "--user", "reset-failed", "gg@marketwatch.service"] in calls
+        assert ["systemctl", "--user", "daemon-reload"] in calls
 
     def test_age_threshold_reads_env_with_fallback(self, monkeypatch):
         monkeypatch.setenv("GG_STALE_UNIT_DAYS", "14")

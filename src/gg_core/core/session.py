@@ -488,15 +488,16 @@ def stale_dropin_max_age_days() -> float:
     return value
 
 
-def _active_projects() -> set[str] | None:
-    """Projects with a live tmux session or active systemd unit.
+def _running_tmux_projects() -> set[str] | None:
+    """Projects with a live tmux session; None when tmux cannot be listed."""
+    try:
+        return set(list_sessions())
+    except Exception:
+        return None
 
-    Returns None when systemd cannot be queried, so callers fail closed
-    rather than delete drop-ins of units they cannot prove inactive.
-    """
-    running: set[str] = set()
-    with contextlib.suppress(Exception):
-        running.update(list_sessions())
+
+def _systemd_unit_states() -> dict[str, str] | None:
+    """Map gg@<project>.service instance units to their ACTIVE column."""
     ok, stdout, _ = run_cmd(
         ["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", "gg@*.service"],
         timeout=TIMEOUT_SYSTEMD,
@@ -504,15 +505,15 @@ def _active_projects() -> set[str] | None:
     )
     if not ok:
         return None
+    states: dict[str, str] = {}
     for line in stdout.splitlines():
         parts = line.split()
         if len(parts) < 3 or not parts[0].startswith("gg@") or not parts[0].endswith(".service"):
             continue
-        if parts[2] == "active":
-            project = parts[0][3:-len(".service")]
-            if project:
-                running.add(project)
-    return running
+        project = parts[0][3:-len(".service")]
+        if project:
+            states[project] = parts[2]
+    return states
 
 
 def stale_dropin_dirs(
@@ -521,17 +522,19 @@ def stale_dropin_dirs(
     now: float | None = None,
     running: set[str] | None = None,
 ) -> list[tuple[str, Path]]:
-    """Return inactive, gg-managed, old gg@<project>.service.d drop-in dirs.
+    """Return stale, gg-managed, old gg@<project>.service.d drop-in dirs.
 
-    A directory is only a candidate when it belongs to a valid project, its
-    project has no live tmux session or active systemd unit, every entry is a
-    gg-managed drop-in file, and its newest mtime is older than the threshold.
+    A directory is only a candidate when it belongs to a valid project, the
+    project has no live tmux session, every entry is a gg-managed drop-in file
+    (a bwrapped/custom drop-in directory is never touched), and the directory
+    is older than the threshold. An active systemd unit whose tmux session is
+    gone (RemainAfterExit leftover) is treated as stale and stopped by prune.
     """
     base = systemd_user_dir()
     if not base.is_dir():
         return []
     if running is None:
-        running = _active_projects()
+        running = _running_tmux_projects()
         if running is None:
             return []
     age_days = stale_dropin_max_age_days() if max_age_days is None else max_age_days
@@ -551,10 +554,10 @@ def stale_dropin_dirs(
         if any(entry.name not in _MANAGED_DROPIN_FILES or not entry.is_file() for entry in entries):
             continue
         try:
-            newest = max([path.stat().st_mtime] + [entry.stat().st_mtime for entry in entries])
+            mtime = path.stat().st_mtime
         except OSError:
             continue
-        if newest > cutoff:
+        if mtime > cutoff:
             continue
         stale.append((project, path))
     return stale
@@ -571,9 +574,35 @@ def prune_stale_dropin_dirs(
     Returns the pruned project names. Unknown drop-in files are never deleted;
     the directory is left alone instead.
     """
-    candidates = stale_dropin_dirs(max_age_days=max_age_days, now=now, running=running)
+    if running is None:
+        live = _running_tmux_projects()
+        if live is None:
+            return []
+    else:
+        live = running
+    candidates = stale_dropin_dirs(max_age_days=max_age_days, now=now, running=live)
+    if not candidates:
+        return []
+    states = _systemd_unit_states()
+    if states is None:
+        return []
     pruned: list[str] = []
     for project, path in candidates:
+        if project in live:
+            continue
+        state = states.get(project, "")
+        if state in ("activating", "reloading", "deactivating"):
+            continue
+        service = SYSTEMD_SERVICE_TEMPLATE.format(project=project)
+        if state == "active":
+            ok, _, _ = run_cmd(
+                ["systemctl", "--user", "stop", service],
+                timeout=TIMEOUT_SYSTEMD,
+                check=False,
+            )
+            if not ok:
+                logger.debug(f"Could not stop stale active unit {service}")
+                continue
         try:
             for name in _MANAGED_DROPIN_FILES:
                 (path / name).unlink(missing_ok=True)
