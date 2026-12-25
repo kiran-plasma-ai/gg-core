@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .._config import DATA_DIR
+from .._config import DATA_DIR, default_project_dir
 from .._errors import SessionError, ValidationError
 from .validation import validate_project
 
@@ -123,7 +123,7 @@ def recorded_session_dir(project: str) -> Path | None:
 
 
 def project_dir(project: str) -> Path:
-    return Path.home() / project
+    return default_project_dir(project)
 
 
 def worktree_backend() -> str:

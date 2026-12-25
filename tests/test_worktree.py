@@ -480,6 +480,16 @@ class TestSessionContinuity:
 class TestDropInLifecycle:
     """start_session writes the drop-in, a plain start removes it, stop clears it."""
 
+    @pytest.fixture(autouse=True)
+    def _systemd_backend(self, env, monkeypatch):
+        from gg_core.core import session as session_mod
+
+        run_dir = env / "run"
+        run_dir.mkdir(exist_ok=True)
+        monkeypatch.setattr(session_mod, "LOG_DIR", run_dir)
+        monkeypatch.setattr(session_mod, "DATA_DIR", env / "data")
+        monkeypatch.setattr(session_mod, "_use_direct_tmux", lambda: False)
+
     def _start(self, env, monkeypatch, session_dir):
         from gg_core.core import session as session_mod
 

@@ -28,9 +28,10 @@ install: install-wrapper install-systemd install-path stamp
 
 install-wrapper:
 	@echo "Installing gg wrapper to ~/.local/bin/gg"
-	@mkdir -p "$(HOME)/.local/bin"
+	@mkdir -p "$(HOME)/.local/bin" "$(HOME)/.config/gg-core"
 	@cp bin/gg "$(HOME)/.local/bin/gg"
 	@chmod +x "$(HOME)/.local/bin/gg"
+	@echo "$(CURDIR)" > "$(HOME)/.config/gg-core/source-dir"
 
 # Idempotent, marker-commented PATH block. ~/.zshenv is read by
 # non-interactive non-login zsh (the `ssh host 'gg ...'` path); ~/.profile
@@ -64,19 +65,25 @@ stamp:
 	@/usr/bin/git rev-parse --short HEAD 2>/dev/null | sed 's/.*/COMMIT = "&"/' > src/gg_core/_commit.py || true
 
 install-systemd:
-	@echo "Installing systemd service to ~/.config/systemd/user/"
-	@mkdir -p "$(HOME)/.config/systemd/user"
-	@cp systemd/gg@.service systemd/gg-tmux.service systemd/gg.slice "$(HOME)/.config/systemd/user/"
-	@systemctl --user daemon-reload 2>/dev/null || true
-	@echo "Systemd service installed"
+	@if [ "$$(uname -s)" = "Darwin" ]; then \
+		echo "Skipping systemd units on macOS (sessions run directly in tmux)"; \
+	else \
+		echo "Installing systemd service to ~/.config/systemd/user/"; \
+		mkdir -p "$(HOME)/.config/systemd/user"; \
+		cp systemd/gg@.service systemd/gg-tmux.service systemd/gg.slice "$(HOME)/.config/systemd/user/"; \
+		systemctl --user daemon-reload 2>/dev/null || true; \
+		echo "Systemd service installed"; \
+	fi
 
 # Uninstallation
 uninstall:
 	@echo "Removing gg wrapper"
-	@rm -f "$(HOME)/.local/bin/gg"
-	@echo "Removing systemd service"
-	@rm -f "$(HOME)/.config/systemd/user/gg@.service" "$(HOME)/.config/systemd/user/gg-tmux.service" "$(HOME)/.config/systemd/user/gg.slice"
-	@systemctl --user daemon-reload 2>/dev/null || true
+	@rm -f "$(HOME)/.local/bin/gg" "$(HOME)/.config/gg-core/source-dir"
+	@if [ "$$(uname -s)" != "Darwin" ]; then \
+		echo "Removing systemd service"; \
+		rm -f "$(HOME)/.config/systemd/user/gg@.service" "$(HOME)/.config/systemd/user/gg-tmux.service" "$(HOME)/.config/systemd/user/gg.slice"; \
+		systemctl --user daemon-reload 2>/dev/null || true; \
+	fi
 
 # Quality gate — lint + typecheck + test
 quality: lint typecheck test

@@ -31,7 +31,9 @@ from .._config import (
     WAIT_FOR_INTERVAL,
     WAIT_FOR_SESSION_INTERVAL,
     WAIT_FOR_TIMEOUT,
+    default_project_dir,
     get_agent_command,
+    projects_root,
 )
 from .._errors import (
     SessionError,
@@ -51,7 +53,7 @@ from .validation import infer_agent, validate_agent, validate_project
 logger = logging.getLogger(__name__)
 
 
-def _use_launchd() -> bool:
+def _use_direct_tmux() -> bool:
     return sys.platform == "darwin"
 
 
@@ -182,22 +184,32 @@ def _build_agent_command(project: str, agent: str, *, model: str | None = None, 
     return agent_cmd
 
 
-def _start_session_darwin(project: str, agent_cmd: str, tmux: Tmux, session_dir: Path | None = None) -> None:
-    _brew = "/opt/homebrew/bin"
-    _kimi_bin = str(Path.home() / ".kimi-code" / "bin")
-    _bun_bin = str(Path.home() / ".bun" / "bin")
-    _existing = os.environ.get("PATH", "")
-    _needed = [p for p in (_brew, _kimi_bin, _bun_bin) if p not in _existing]
+def _darwin_env() -> dict[str, str]:
+    existing = os.environ.get("PATH", "").split(os.pathsep)
+    priority = [
+        "/opt/homebrew/bin",
+        str(Path.home() / ".local" / "bin"),
+        str(Path.home() / ".kimi-code" / "bin"),
+        str(Path.home() / ".bun" / "bin"),
+        *existing,
+        "/usr/local/bin",
+    ]
     env = os.environ.copy()
-    if _needed:
-        env["PATH"] = ":".join(_needed + [_existing])
-    home = str(Path.home())
-    project_dir = f"{home}/{project}"
+    env["PATH"] = os.pathsep.join(dict.fromkeys(p for p in priority if p))
+    return env
+
+
+def _start_session_darwin(project: str, agent_cmd: str, tmux: Tmux, session_dir: Path | None = None) -> None:
+    env = _darwin_env()
+    project_dir = str(default_project_dir(project))
     run_dir = str(session_dir) if session_dir is not None else project_dir
-    run_cmd(["mkdir", "-p", project_dir], check=True, env=env)
+    run_cmd(["mkdir", "-p", run_dir], check=True, env=env)
     run_cmd(["tmux", "kill-session", "-t", project], check=False, env=env)
     run_cmd(
-        ["tmux", "new-session", "-d", "-s", project, "-c", run_dir, agent_cmd],
+        [
+            "tmux", "new-session", "-d", "-s", project, "-c", run_dir,
+            "-e", f"PATH={env['PATH']}", agent_cmd,
+        ],
         timeout=TIMEOUT_SYSTEMD, check=True, env=env,
     )
     if not wait_for(lambda: tmux.has_session(project), timeout=WAIT_FOR_TIMEOUT, interval=WAIT_FOR_SESSION_INTERVAL):
@@ -210,7 +222,12 @@ def _start_session_darwin(project: str, agent_cmd: str, tmux: Tmux, session_dir:
 
 
 def _stop_session_darwin(project: str) -> None:
-    run_cmd(["tmux", "kill-session", "-t", project], timeout=TIMEOUT_TMUX, check=False)
+    ok, _, err = run_cmd(
+        ["tmux", "kill-session", "-t", project],
+        timeout=TIMEOUT_TMUX, check=False, env=_darwin_env(),
+    )
+    if not ok:
+        raise SessionError(f"Failed to stop tmux session '{project}': {err}")
 
 
 def run_cmd(cmd: list[str], timeout: int = TIMEOUT_DEFAULT, check: bool = False, *, env: dict[str, str] | None = None) -> tuple[bool, str, str]:
@@ -223,10 +240,14 @@ def run_cmd(cmd: list[str], timeout: int = TIMEOUT_DEFAULT, check: bool = False,
         if check and not success:
             raise SessionError(f"Command failed: {' '.join(cmd)}\nstderr: {result.stderr}")
         return success, result.stdout, result.stderr
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as e:
         logger.error(f"Command timed out: {' '.join(cmd)}")
+        if check:
+            raise SessionError(f"Command timed out: {' '.join(cmd)}") from e
         return False, "", "Timeout"
-    except FileNotFoundError:
+    except FileNotFoundError as e:
+        if check:
+            raise SessionError(f"Command not found: {cmd[0]}") from e
         return False, "", f"Command not found: {cmd[0]}"
 
 
@@ -276,8 +297,8 @@ def kimi_trust_dir() -> Path:
     )
 
 
-def ensure_kimi_workspace_trust(project: str) -> None:
-    root = os.path.normpath(str(Path.home() / project))
+def ensure_kimi_workspace_trust(project: str, session_dir: Path | None = None) -> None:
+    root = os.path.normpath(str(session_dir if session_dir is not None else default_project_dir(project)))
     trust_dir = kimi_trust_dir()
     key = kimi_workspace_trust_key(root)
     record = trust_dir / key
@@ -320,14 +341,14 @@ def start_session(
                 f"that terminal; gg cannot attach to a TUI it did not start."
             )
     if agent == "kimi":
-        ensure_kimi_workspace_trust(project)
+        ensure_kimi_workspace_trust(project, session_dir=session_dir)
     agent_cmd = _build_agent_command(project, agent, model=model, yolo=yolo, auto=auto)
 
-    if _use_launchd():
+    if _use_direct_tmux():
         _start_session_darwin(project, agent_cmd, tmux=tmux, session_dir=session_dir)
         record_agent(project, agent)
         set_agent_preference(project, agent)
-        logger.info(f"Started session '{project}' with {agent} (launchd)")
+        logger.info(f"Started session '{project}' with {agent} (direct tmux)")
         return
 
     try:
@@ -364,10 +385,14 @@ def start_session(
             f"[Service]\nEnvironment=AGENT_CMD={shlex.quote(agent_cmd)}\n"
         )
         worktree_conf = override_dir / "gg-worktree.conf"
-        if session_dir is not None:
+        target_dir = session_dir
+        if target_dir is None and projects_root() != Path.home():
+            target_dir = default_project_dir(project)
+            target_dir.mkdir(parents=True, exist_ok=True)
+        if target_dir is not None:
             worktree_conf.write_text(
                 "[Service]\n"
-                f"Environment=GG_SESSION_DIR={shlex.quote(str(session_dir))}\n"
+                f"Environment=GG_SESSION_DIR={shlex.quote(str(target_dir))}\n"
             )
         elif worktree_conf.exists():
             worktree_conf.unlink()
@@ -438,7 +463,7 @@ def stop_session(project: str) -> None:
     tmux = get_tmux()
     if not tmux.has_session(project):
         raise SessionNotFound(f"Session not running: {project}")
-    if _use_launchd():
+    if _use_direct_tmux():
         _stop_session_darwin(project)
         _clear_recorded_agent(project)
         logger.info(f"Stopped session '{project}'")

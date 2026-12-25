@@ -92,6 +92,17 @@ class TestKimiWorkspaceTrust:
         ensure_kimi_workspace_trust("myproj")
         assert record.read_text(encoding="utf-8") == original
 
+    def test_seed_trusts_session_dir_for_worktree(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("KIMI_CODE_HOME", str(tmp_path))
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        wt_dir = tmp_path / "wt-branch"
+        wt_dir.mkdir()
+
+        ensure_kimi_workspace_trust("myproj", session_dir=wt_dir)
+
+        record = kimi_trust_dir() / kimi_workspace_trust_key(str(wt_dir))
+        assert json.loads(record.read_text(encoding="utf-8"))["root"] == str(wt_dir)
+
     @patch("gg_core.core.session.ensure_kimi_workspace_trust")
     @patch("gg_core.core.session.wait_for", return_value=True)
     @patch("gg_core.core.session.run_cmd", return_value=(True, "", ""))
@@ -166,7 +177,12 @@ class TestRunCmd:
 
 
 class TestStartSession:
-    """Tests for start_session function."""
+    """Tests for start_session function (systemd backend)."""
+
+    @pytest.fixture(autouse=True)
+    def _systemd_backend(self):
+        with patch("gg_core.core.session._use_direct_tmux", return_value=False):
+            yield
 
     @patch("gg_core.core.session.get_tmux")
     @patch("gg_core.core.session.run_cmd")
@@ -799,7 +815,7 @@ class TestSubmitMessage:
 class TestDarwinSession:
     """Tests for macOS direct-tmux session path."""
 
-    @patch("gg_core.core.session._use_launchd", return_value=True)
+    @patch("gg_core.core.session._use_direct_tmux", return_value=True)
     @patch("gg_core.core.session._start_session_darwin")
     @patch("gg_core.core.session.get_tmux")
     def test_start_session_dispatch_darwin(
@@ -814,7 +830,7 @@ class TestDarwinSession:
 
         mock_darwin_start.assert_called_once()
 
-    @patch("gg_core.core.session._use_launchd", return_value=True)
+    @patch("gg_core.core.session._use_direct_tmux", return_value=True)
     @patch("gg_core.core.session._stop_session_darwin")
     @patch("gg_core.core.session.get_tmux")
     def test_stop_session_dispatch_darwin(
@@ -828,6 +844,66 @@ class TestDarwinSession:
         stop_session("testproj")
 
         mock_darwin_stop.assert_called_once_with("testproj")
+
+    @patch("gg_core.core.session.run_cmd", return_value=(True, "", ""))
+    def test_start_session_darwin_passes_session_dir_and_path(self, mock_run_cmd, tmp_path):
+        tmux = MagicMock()
+        tmux.has_session.return_value = True
+        session_module._start_session_darwin(
+            "testproj", "echo hi", tmux=tmux, session_dir=tmp_path
+        )
+
+        new_session_calls = [
+            c.args[0] for c in mock_run_cmd.call_args_list if c.args[0][:2] == ["tmux", "new-session"]
+        ]
+        assert len(new_session_calls) == 1
+        cmd = new_session_calls[0]
+        assert cmd[cmd.index("-c") + 1] == str(tmp_path)
+        assert cmd[cmd.index("-e") + 1].startswith("PATH=")
+        assert cmd[-1] == "echo hi"
+
+    @patch("gg_core.core.session.run_cmd", return_value=(True, "", ""))
+    @patch("gg_core.core.session.get_tmux")
+    def test_start_session_darwin_uses_projects_root(
+        self, mock_get_tmux, mock_run_cmd, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("GG_PROJECTS_ROOT", str(tmp_path / "ai"))
+        monkeypatch.setattr(session_module, "_use_direct_tmux", lambda: True)
+        mock_tmux = MagicMock()
+        mock_tmux.has_session.side_effect = [False, True, True]
+        mock_get_tmux.return_value = mock_tmux
+
+        with patch.dict(os.environ, {"GG_CUSTOM_CMD": "true"}):
+            start_session("proj", "custom")
+
+        new_session = [
+            c.args[0] for c in mock_run_cmd.call_args_list if c.args[0][:2] == ["tmux", "new-session"]
+        ][0]
+        assert new_session[new_session.index("-c") + 1] == str(tmp_path / "ai" / "proj")
+
+    @patch("gg_core.core.session.run_cmd", return_value=(True, "", ""))
+    def test_darwin_path_keeps_homebrew_ahead_of_usrlocal(self, mock_run_cmd, monkeypatch):
+        monkeypatch.setenv("PATH", "/opt/homebrew/bin:/usr/bin:/bin")
+        tmux = MagicMock()
+        tmux.has_session.return_value = True
+
+        session_module._start_session_darwin("testproj", "echo hi", tmux=tmux)
+
+        env_arg = mock_run_cmd.call_args_list[-1].kwargs["env"]["PATH"].split(os.pathsep)
+        assert env_arg.index("/opt/homebrew/bin") < env_arg.index("/usr/bin")
+        assert "/usr/local/bin" not in env_arg or env_arg.index("/usr/bin") < env_arg.index("/usr/local/bin")
+
+    def test_stop_session_darwin_failure_keeps_marker(self, monkeypatch):
+        monkeypatch.setattr(session_module, "_use_direct_tmux", lambda: True)
+        monkeypatch.setattr(session_module, "run_cmd", lambda *a, **k: (False, "", "boom"))
+        tmux = MagicMock()
+        tmux.has_session.return_value = True
+        monkeypatch.setattr(session_module, "get_tmux", lambda: tmux)
+        session_module.record_agent("markerproj", "kimi")
+
+        with pytest.raises(SessionError):
+            stop_session("markerproj")
+        assert session_module.recorded_agent("markerproj") == "kimi"
 
 
 class TestBuildAgentCommand:
@@ -924,6 +1000,14 @@ class TestAgentPreference:
 
 class TestStaleSystemdUnits:
     """Discovers and prunes old gg@ instance drop-ins without racing live units."""
+
+    @pytest.fixture(autouse=True)
+    def _systemd_backend(self, monkeypatch):
+        import importlib
+
+        run_mod = importlib.import_module("gg_core.cli.run")
+        monkeypatch.setattr(session_module, "_use_direct_tmux", lambda: False)
+        monkeypatch.setattr(run_mod, "_use_direct_tmux", lambda: False)
 
     def _make_dropin(self, tmp_path, project, files, age_days):
         directory = tmp_path / ".config" / "systemd" / "user" / f"gg@{project}.service.d"

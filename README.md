@@ -19,6 +19,28 @@ Telegram or voice.
 uv sync
 ```
 
+### Installing the `gg` command (Linux and macOS)
+
+```bash
+make install
+gg doctor
+```
+
+On Linux this also installs the user systemd units (`gg@.service`, `gg-tmux.service`).
+On macOS (Apple Silicon and Intel, with `tmux` and `uv` installed, e.g. via
+`brew install tmux uv`), `make install` skips systemd and sessions run directly in
+tmux. The wrapper is copied to `~/.local/bin/gg`, records the checkout path in
+`~/.config/gg-core/source-dir` (override with `GG_CORE_DIR`), and adds a PATH block
+to `~/.zshenv` and `~/.profile`. `make uninstall` removes the wrapper and those
+per-platform units.
+
+By default projects live in `$HOME/<project>`. Set `GG_PROJECTS_ROOT` (e.g.
+`export GG_PROJECTS_ROOT="$HOME/ai"` in `~/.zshenv` and `~/.profile`) when your
+project checkouts share a parent directory; session cwd, worktree base-repo
+lookup (`--worktree`), worktree fallback paths, and transcript/memory project
+matching all use it. Individual sessions can still override with `session_dir`
+(or `--worktree`).
+
 ## CLI Usage
 
 ```bash

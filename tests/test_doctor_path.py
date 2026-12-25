@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -36,3 +37,23 @@ class TestPathMechanism:
         mech, _ = run_mod._path_mechanism(fake_home, symlink=link)
         assert mech.startswith("symlink")
         assert "-> /home/u/.local/bin/gg" in mech
+
+    def test_darwin_doctor_skips_systemd(self, fake_home, monkeypatch, capsys) -> None:
+        monkeypatch.setattr(run_mod, "_use_direct_tmux", lambda: True)
+        monkeypatch.setattr(run_mod.shutil, "which", lambda name: "/usr/bin/true")
+        monkeypatch.setattr(run_mod, "_path_mechanism", lambda home: ("rc block", []))
+        monkeypatch.setattr(run_mod, "DATA_DIR", fake_home / "data")
+        monkeypatch.setattr(run_mod, "stale_records", lambda projects: [])
+        mock_run = MagicMock(return_value=MagicMock(returncode=0, stdout="ok", stderr=""))
+        monkeypatch.setattr(run_mod.subprocess, "run", mock_run)
+
+        rc = run_mod.cmd_doctor(fix=True)
+        out = capsys.readouterr().out
+
+        assert rc == 0
+        assert "All checks passed!" in out
+        assert "session backend: direct tmux (macOS)" in out
+        assert "systemd service" not in out
+        assert mock_run.called
+        for call in mock_run.call_args_list:
+            assert "systemctl" not in call.args[0]

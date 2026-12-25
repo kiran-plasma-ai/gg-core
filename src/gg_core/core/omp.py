@@ -7,6 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from .._config import default_project_dir
 from .._types import (
     AgentQuestion,
     AgentState,
@@ -46,7 +47,7 @@ def _encode_cwd(cwd: Path) -> str:
 
 
 def _candidate_cwds(project: str, working_dir: str | None) -> list[Path]:
-    raw = Path(working_dir) if working_dir else Path.home() / project
+    raw = Path(working_dir) if working_dir else default_project_dir(project)
     out: list[Path] = []
     for p in (raw, Path(raw).resolve()):
         if p not in out:

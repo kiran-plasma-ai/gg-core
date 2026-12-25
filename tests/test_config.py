@@ -3,18 +3,53 @@
 from __future__ import annotations
 
 import shutil
+import stat
 from pathlib import Path
 
+from gg_core import _config
 from gg_core._config import (
     DEFAULT_AGENT,
     DEFAULT_AGENTS,
     MODEL_CAPABLE_AGENTS,
     default_dsh_command,
     default_omp_command,
+    default_project_dir,
     find_dsh_binary,
     find_omp_binary,
     get_agent_command,
 )
+
+
+class TestProjectsRoot:
+    def test_defaults_to_home(self, monkeypatch):
+        monkeypatch.delenv("GG_PROJECTS_ROOT", raising=False)
+        assert default_project_dir("proj") == Path.home() / "proj"
+
+    def test_respects_gg_projects_root(self, tmp_path, monkeypatch):
+        from gg_core.core import worktree as wt
+
+        monkeypatch.setenv("GG_PROJECTS_ROOT", str(tmp_path / "ai"))
+        assert default_project_dir("proj") == tmp_path / "ai" / "proj"
+        assert wt.project_dir("proj") == tmp_path / "ai" / "proj"
+        assert wt.fallback_worktree_path("proj", "feat/x").parent == tmp_path / "ai"
+
+
+class TestRuntimeDir:
+    def test_darwin_rundir_is_stable_and_private(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(_config.sys, "platform", "darwin")
+        monkeypatch.setenv("HOME", str(tmp_path))
+        base = tmp_path / ".local" / "state" / "gg-core" / "run"
+        base.mkdir(parents=True)
+        base.chmod(0o755)
+
+        monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp-a"))
+        rundir = _config._get_rundir()
+        monkeypatch.setenv("TMPDIR", str(tmp_path / "tmp-b"))
+        assert _config._get_rundir() == rundir
+
+        assert rundir == base
+        assert rundir.is_dir()
+        assert stat.S_IMODE(rundir.stat().st_mode) == 0o700
 
 
 class TestGetAgentCommand:

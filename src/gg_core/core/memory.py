@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
+from .._config import default_project_dir
 from .worktree import recorded_worktree
 
 MEMORY_RECALL_LIMIT = 20
@@ -69,7 +70,7 @@ def missing_memory_warning() -> str:
 
 
 def _project_dirs(project: str) -> list[Path]:
-    raw: list[Path] = [Path.home() / project]
+    raw: list[Path] = [default_project_dir(project)]
     record = recorded_worktree(project)
     if record is not None:
         raw.append(Path(record.path))

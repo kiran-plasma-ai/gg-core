@@ -22,6 +22,7 @@ from .._config import (
     DATA_DIR,
     DEFAULT_AGENT,
     LOGS_DEFAULT_LINES,
+    default_project_dir,
     find_dsh_binary,
     find_jcode_binary,
     find_omp_binary,
@@ -51,6 +52,7 @@ from ..core.jcode import jcode_home
 from ..core.memory import memory_brief, memory_recall
 from ..core.session import (
     RESTART_WAIT_TIMEOUT,
+    _use_direct_tmux,
     agent_preference,
     list_sessions,
     prepare_restart,
@@ -1346,7 +1348,7 @@ def _print_memory_sections(memory: dict) -> None:
 
 
 def _known_project(project: str) -> bool:
-    return (Path.home() / project).is_dir()
+    return default_project_dir(project).is_dir()
 
 
 def _missing_project(project: str, as_json: bool) -> int:
@@ -1781,46 +1783,49 @@ def cmd_doctor(fix: bool = False) -> int:
         except (OSError, subprocess.SubprocessError) as e:
             print(f"✗ wrapper version: unreadable ({e})")
             issues.append(f"wrapper version unreadable: {e}")
-    service_path = Path.home() / ".config" / "systemd" / "user" / "gg@.service"
-    if service_path.exists():
-        print(f"✓ systemd service: {service_path}")
+    if _use_direct_tmux():
+        print("✓ session backend: direct tmux (macOS)")
     else:
-        print("✗ systemd service: not installed")
-        issues.append("systemd service not installed")
-        if fix:
-            service_path.parent.mkdir(parents=True, exist_ok=True)
-            src = Path(__file__).parent.parent.parent.parent / "systemd" / "gg@.service"
-            if src.exists():
-                shutil.copy2(src, service_path)
-                subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
-                fixes.append(f"Installed systemd service to {service_path}")
-                print("  → Fixed: installed systemd service")
-            else:
-                fixes.append("Could not find service template source")
-                print("  → Could not fix: source not found")
-    if systemd_user_dir().is_dir():
-        if fix:
-            pruned = prune_stale_dropin_dirs()
-            if pruned:
-                fixes.append(f"pruned {len(pruned)} stale gg@ drop-in(s): {', '.join(pruned)}")
-                print(f"  → Fixed: pruned {len(pruned)} stale gg@ drop-in(s)")
-            else:
-                print("✓ systemd units: no stale gg@ drop-ins")
+        service_path = Path.home() / ".config" / "systemd" / "user" / "gg@.service"
+        if service_path.exists():
+            print(f"✓ systemd service: {service_path}")
         else:
-            stale_dropins = stale_dropin_dirs()
-            if stale_dropins:
-                names = ", ".join(project for project, _ in stale_dropins)
-                age = stale_dropin_max_age_days()
-                print(
-                    f"✗ systemd units: {len(stale_dropins)} stale gg@ drop-in(s) "
-                    f"older than {age:g}d ({names})"
-                )
-                issues.append(
-                    f"{len(stale_dropins)} stale gg@ systemd drop-in(s) older than {age:g}d "
-                    f"({names}); run gg doctor --fix"
-                )
+            print("✗ systemd service: not installed")
+            fixed_unit = False
+            if fix:
+                service_path.parent.mkdir(parents=True, exist_ok=True)
+                src = Path(__file__).parent.parent.parent.parent / "systemd" / "gg@.service"
+                if src.exists() and shutil.which("systemctl"):
+                    shutil.copy2(src, service_path)
+                    subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
+                    fixes.append(f"Installed systemd service to {service_path}")
+                    print("  → Fixed: installed systemd service")
+                    fixed_unit = True
+            if not fixed_unit:
+                issues.append("systemd service not installed")
+        if systemd_user_dir().is_dir():
+            if fix:
+                pruned = prune_stale_dropin_dirs()
+                if pruned:
+                    fixes.append(f"pruned {len(pruned)} stale gg@ drop-in(s): {', '.join(pruned)}")
+                    print(f"  → Fixed: pruned {len(pruned)} stale gg@ drop-in(s)")
+                else:
+                    print("✓ systemd units: no stale gg@ drop-ins")
             else:
-                print("✓ systemd units: no stale gg@ drop-ins")
+                stale_dropins = stale_dropin_dirs()
+                if stale_dropins:
+                    names = ", ".join(project for project, _ in stale_dropins)
+                    age = stale_dropin_max_age_days()
+                    print(
+                        f"✗ systemd units: {len(stale_dropins)} stale gg@ drop-in(s) "
+                        f"older than {age:g}d ({names})"
+                    )
+                    issues.append(
+                        f"{len(stale_dropins)} stale gg@ systemd drop-in(s) older than {age:g}d "
+                        f"({names}); run gg doctor --fix"
+                    )
+                else:
+                    print("✓ systemd units: no stale gg@ drop-ins")
     tmux_path = shutil.which("tmux")
     if tmux_path:
         print(f"✓ tmux: {tmux_path}")

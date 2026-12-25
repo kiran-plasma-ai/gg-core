@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .._config import default_project_dir
 from .._types import SessionState
 
 logger = logging.getLogger(__name__)
@@ -42,7 +43,7 @@ def dsh_home() -> Path:
 
 
 def project_dir(project: str) -> Path:
-    return Path.home() / project
+    return default_project_dir(project)
 
 
 def _project_dirs(project: str) -> list[Path]:

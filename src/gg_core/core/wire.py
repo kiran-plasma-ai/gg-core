@@ -6,6 +6,7 @@ import logging
 import time
 from pathlib import Path
 
+from .._config import default_project_dir
 from .._types import (
     AgentQuestion,
     AgentState,
@@ -23,7 +24,7 @@ def _get_working_dir_hash(working_dir: str) -> str:
 
 def find_kimi_wire_path(project: str, *, working_dir: str | None = None) -> Path | None:
     home = str(Path.home())
-    project_dir = Path(working_dir) if working_dir else Path(home) / project
+    project_dir = Path(working_dir) if working_dir else default_project_dir(project)
     wd_hash = _get_working_dir_hash(str(project_dir))
     base = Path(home) / ".kimi-code" / "sessions"
     if not base.exists():

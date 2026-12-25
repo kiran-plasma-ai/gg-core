@@ -12,22 +12,29 @@ set -e
 
 # Platform-specific PATH additions
 if [ "$(uname -s)" = "Darwin" ]; then
-    export PATH="/opt/homebrew/bin:$HOME/.kimi-code/bin:$PATH"
+    export PATH="/opt/homebrew/bin:$HOME/.local/bin:/usr/local/bin:$HOME/.kimi-code/bin:$PATH"
 fi
 
 # Determine gg-core directory
 # 1. If GG_CORE_DIR is set, use it
 # 2. If this script is inside a gg-core/bin directory, use parent
-# 3. Fall back to ~/gg-core
+# 3. Checkout path recorded by `make install`
+# 4. Fall back to ~/gg-core
 if [ -n "${GG_CORE_DIR}" ]; then
     GG_DIR="${GG_CORE_DIR}"
 else
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     PARENT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+    SOURCE_FILE="${HOME}/.config/gg-core/source-dir"
     if [ "$(basename "$PARENT_DIR")" = "gg-core" ] && [ -d "$PARENT_DIR/src/gg_core" ]; then
         GG_DIR="$PARENT_DIR"
     else
-        GG_DIR="${HOME}/gg-core"
+        CANDIDATE="$(head -n 1 "$SOURCE_FILE" 2>/dev/null || true)"
+        if [ -n "$CANDIDATE" ] && [ -d "$CANDIDATE/src/gg_core" ]; then
+            GG_DIR="$CANDIDATE"
+        else
+            GG_DIR="${HOME}/gg-core"
+        fi
     fi
 fi
 

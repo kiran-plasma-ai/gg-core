@@ -5,11 +5,20 @@ import os
 import re
 import shlex
 import shutil
+import sys
 from pathlib import Path
 
 
 def _get_rundir() -> Path:
     uid = os.getuid()
+    if sys.platform == "darwin":
+        # TMPDIR varies across bootstrap contexts and is cleaned by macOS.
+        base = Path.home() / ".local" / "state" / "gg-core" / "run"
+        if base.is_symlink():
+            raise RuntimeError(f"Refusing symlink for runtime dir: {base}")
+        base.mkdir(parents=True, exist_ok=True, mode=0o700)
+        base.chmod(0o700)
+        return base
     expected = Path(f"/run/user/{uid}")
     if not expected.exists():
         with contextlib.suppress(OSError):
@@ -37,6 +46,16 @@ LOG_DIR = RUNDIR
 PREFIX = Path.home() / ".local"
 DATA_DIR = PREFIX / "share" / "gg-core"
 BIN_DIR = PREFIX / "bin"
+
+
+def projects_root() -> Path:
+    """Base directory for projects (GG_PROJECTS_ROOT, default $HOME)."""
+    raw = (os.environ.get("GG_PROJECTS_ROOT") or "").strip()
+    return Path(raw).expanduser() if raw else Path.home()
+
+
+def default_project_dir(project: str) -> Path:
+    return projects_root() / project
 
 
 def find_omp_binary() -> Path | None:
